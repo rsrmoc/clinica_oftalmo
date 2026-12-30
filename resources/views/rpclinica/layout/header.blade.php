@@ -273,5 +273,50 @@
             font-weight: bold;
         }
 
+        .label-dilatando {
+            background: #673270;
+            color: #fff;
+        }
+
+        .label-pre-exame {
+            background: #F19958;
+            color: #fff;
+        }
+
+        .label-recepcao {
+            background: #ff6b00;
+            color: #fff;
+        }
+
+        .label-aguardando {
+            background: #ffca00;
+            color: #fff;
+        }
+
+        .label-pre {
+            background: #23acb1;
+            color: #fff;
+        }
+
+        .label-pre-fim {
+            background: #613f26;
+            color: #fff;
+        }
+
+        .label-exame {
+            background: #d94f91;
+            color: #fff;
+        }
+
+        .label-exame {
+            background: #d94f91;
+            color: #fff;
+        }
+
+        .label-em-atend {
+            background: #627AAC;
+            color: #fff;
+        }
+
 </style>
 
