@@ -379,6 +379,6 @@
     <script> 
         const cdProfissional = @js($profissional->cd_profissional);
     </script>
-    <script src="{{ asset('js/rpclinica/profissional.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/profissional.js') }}"></script>
  
 @endsection

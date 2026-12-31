@@ -1060,7 +1060,7 @@
             const pacientes = @js($pacientes);
             const documentos = @js($docProfissional);
         </script>
-        <script src="{{ asset('js/rpclinica/paciente-listar.js') }}"></script>
+        <script src="{{ mix('js/rpclinica/paciente-listar.js') }}"></script>
         <script>
             //select 2
             $('#modeloDocumento').select2({

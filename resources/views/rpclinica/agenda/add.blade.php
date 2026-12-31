@@ -256,5 +256,5 @@
         const locais = @js($locais);
         const convenios = @js($convenios);
     </script>
-    <script src="{{ asset('js/rpclinica/agenda.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/agenda.js') }}"></script>
 @endsection

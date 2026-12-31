@@ -91,5 +91,5 @@
     <script>
         const routePerfilUpdate = @js(route('app.api.perfil-update'));
     </script>
-    <script src="{{ asset('js/app_rpclinica/perfil.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/perfil.js') }}"></script>
 @endpush

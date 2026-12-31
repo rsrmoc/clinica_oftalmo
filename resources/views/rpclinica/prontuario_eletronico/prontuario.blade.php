@@ -2362,6 +2362,6 @@
         });
     </script>
     <script
-        src="{{ asset('/js/rpclinica/prontuario-eletronico_blocos.js') }}?v={{ file_exists(public_path('js/rpclinica/prontuario-eletronico_blocos.js')) ? filemtime(public_path('js/rpclinica/prontuario-eletronico_blocos.js')) : time() }}">
+        src="{{ mix('/js/rpclinica/prontuario-eletronico_blocos.js') }}">
     </script>
 @endsection

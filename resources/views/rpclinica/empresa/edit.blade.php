@@ -941,6 +941,6 @@
 
 </script>
 
-<script src="{{ asset('js/rpclinica/empresa.js') }}"></script>
+<script src="{{ mix('js/rpclinica/empresa.js') }}"></script>
 
 @endsection

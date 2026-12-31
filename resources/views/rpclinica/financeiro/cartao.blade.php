@@ -458,5 +458,5 @@
     <script>
         const cartoesParaSelecao = @js($cartoes);
     </script>
-    <script src="{{ asset('/js/rpclinica/financeiro-cartao.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/financeiro-cartao.js') }}"></script>
 @endsection

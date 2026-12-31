@@ -294,5 +294,5 @@
 @endsection
 
 @section('scripts')
-    <script src="{{ asset('/js/rpclinica/agenda-listar.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/agenda-listar.js') }}"></script>
 @endsection

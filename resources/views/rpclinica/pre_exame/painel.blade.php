@@ -1522,5 +1522,5 @@
         const situacoes = @js($parametros['situacoes']);
     </script>
     <script src="{{ asset('js/simple-calendar/simple-calendar.js') }}"></script>
-    <script src="{{ asset('js/rpclinica/pre-exame.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/pre-exame.js') }}"></script>
 @endsection

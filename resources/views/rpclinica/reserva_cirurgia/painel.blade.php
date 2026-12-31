@@ -996,5 +996,5 @@
         const profLogado = @js(auth()->guard('rpclinica')->user()->cd_profissional);
     </script>
     <script src="{{ asset('js/simple-calendar/simple-calendar.js') }}"></script>
-    <script src="{{ asset('js/rpclinica/reserva-cirurgia.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/reserva-cirurgia.js') }}"></script>
 @endsection

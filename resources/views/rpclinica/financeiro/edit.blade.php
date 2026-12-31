@@ -385,5 +385,5 @@
         const contasBancaria = @js($contasBancaria);
         const eventos = null;  
     </script>
-    <script src="{{ asset('js/rpclinica/financeiro-edicao.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/financeiro-edicao.js') }}"></script>
 @endsection

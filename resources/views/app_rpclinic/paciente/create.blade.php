@@ -89,5 +89,5 @@
     <script>
         const routePacienteAdd = @js(url('app_rpclinic/api/paciente-add'));
     </script>
-    <script src="{{ asset('/js/app_rpclinica/paciente-add.js') }}"></script>
+    <script src="{{ mix('/js/app_rpclinica/paciente-add.js') }}"></script>
 @endpush

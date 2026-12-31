@@ -428,5 +428,5 @@
         const query = null;
     </script>
 
-    <script src="{{ asset('js/rpclinica/faturamento-listar.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/faturamento-listar.js') }}"></script>
 @endsection

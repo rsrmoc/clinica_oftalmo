@@ -1010,6 +1010,6 @@
             });
         });
     </script> 
-    <script src="{{ asset('js/rpclinica/financeiro-listar.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/financeiro-listar.js') }}"></script>
 
 @endsection

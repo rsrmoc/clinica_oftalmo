@@ -293,5 +293,5 @@
         const routeAgendamentos = @js(route('app.agendamento.externo.horarios'));
         const routeAgendamentosDatas = @js(route('app.agendamento.externo.datas'));
     </script>
-    <script src="{{ asset('/js/app_rpclinica/agendamento_externo.js') }}"></script>
+    <script src="{{ mix('/js/app_rpclinica/agendamento_externo.js') }}"></script>
 @endpush

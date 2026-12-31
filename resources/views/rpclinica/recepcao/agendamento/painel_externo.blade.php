@@ -1018,5 +1018,5 @@
     <script>
         const profLogado = @js(auth()->guard('rpclinica')->user()->cd_profissional);
     </script>
-    <script src="{{ asset('js/rpclinica/agendamento-externo.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/agendamento-externo.js') }}"></script>
 @endsection

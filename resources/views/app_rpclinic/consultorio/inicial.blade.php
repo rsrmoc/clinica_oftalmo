@@ -348,5 +348,5 @@
         const routeAgendamentosDatas = @js(route('app.api.agendamentos-datas'));
         const routeConsultaBase = @js(route('app.consultorio.consulta', ['idAgendamento' => 0]));
     </script>
-    <script src="{{ asset('js/app_rpclinica/consulta-list.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/consulta-list.js') }}"></script>
 @endpush

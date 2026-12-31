@@ -21,7 +21,7 @@
     <!-- <link href="{{ asset('app/assets/css/dark-theme.css') }}" rel="stylesheet"/> -->
 
     <link href="{{ asset('app/assets/css/toastr.min.css') }}" rel="stylesheet" />
-    <link href="{{ asset('css/app.css') }}" rel="stylesheet" />
+    <link href="{{ mix('css/app.css') }}" rel="stylesheet" />
 
     <style>
         * {
@@ -984,7 +984,7 @@
     <script src="{{ asset('app/assets/js/loader.js') }}"></script>
     <script src="{{ asset('assets/plugins/ckeditor/ckeditor.js') }}"></script>
 
-    <script src="{{ asset('js/app.js') }}"></script>
+    <script src="{{ mix('js/app.js') }}"></script>
     @stack('scripts')
 </body>
 

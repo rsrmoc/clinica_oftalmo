@@ -871,5 +871,5 @@
         <script>
             const profLogado = @js(auth()->guard('rpclinica')->user()->cd_profissional);
         </script>
-        <script src="{{ asset('js/rpclinica/atendimento.js') }}"></script>
+        <script src="{{ mix('js/rpclinica/atendimento.js') }}"></script>
     @endsection

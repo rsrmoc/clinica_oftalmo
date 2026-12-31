@@ -878,7 +878,7 @@
         const escala = @js($escalas);
 
     </script>
-    <script src="{{ asset('js/rpclinica/agenda.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/agenda.js') }}"></script>
 
 
 @endsection

@@ -98,5 +98,5 @@
       const cdPaciente = '{{ $paciente->cd_paciente }}';
       const routePacienteEditBase = @js(url('app_rpclinic/api/paciente-edit'));
     </script>
-    <script src="{{ asset('js/app_rpclinica/paciente-edit.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/paciente-edit.js') }}"></script>
 @endpush

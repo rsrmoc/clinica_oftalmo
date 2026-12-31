@@ -671,6 +671,6 @@
     const dataf = @js($request['dtf']);
 </script>
 
-<script src="{{ asset('js/rpclinica/producao_medica.js') }}"></script>
+<script src="{{ mix('js/rpclinica/producao_medica.js') }}"></script>
 
 @endsection

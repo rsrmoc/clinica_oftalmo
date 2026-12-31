@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class SolicitacaoAjuste extends Model
 {
-    protected $table = 'Solicitacao_ajuste';
+    protected $table = 'solicitacao_ajuste';
     protected $primaryKey = 'cd_ajuste';
 
     const UPDATED_AT = null;

@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class AparelhoOlho extends Model
 {
-    protected $table = 'Aparelho_olho';
+    protected $table = 'aparelho_olho';
     protected $primaryKey = 'id_aparelho';
     public $incrementing = false;
     protected $keyType = 'string';

@@ -389,5 +389,5 @@
         const routeAgendamentosDatas = '/app_rpclinic/api/escalas-localidade-datas';
         const routeEscalaConfirmarQtde = '/app_rpclinic/api/escalas-localidade/confirmar-qtde';
     </script>
-    <script src="{{ asset('/js/app_rpclinica/escala_localidade.js') }}"></script>
+    <script src="{{ mix('/js/app_rpclinica/escala_localidade.js') }}"></script>
 @endpush

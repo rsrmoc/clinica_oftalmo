@@ -391,5 +391,5 @@ $ordemTipo = [
         const relatorio_calculos = @js($calculos);
         const relatorio_ordem = @js($ordenar);
     </script>
-    <script src="{{ asset('js/rpclinica/relatorios-edit.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/relatorios-edit.js') }}"></script>
 @endsection

@@ -258,7 +258,7 @@ class ProntuarioEletronico extends Controller
         $form_padrao = optional($etapa_padrao)->cd_pronturario_perfil;
         $menu = ProntuarioMenu::orderByRaw("order_menu")
         ->with(['itens.itens_perfil' => function ($query) use ($form_padrao) {
-            $query->where('Prontuario_perfil_itens.id_perfil', $form_padrao);
+            $query->where('prontuario_perfil_itens.id_perfil', $form_padrao);
         }])
         ->where('sn_ativo','S')
         ->selectRaw("id,menu")->get();

@@ -84,5 +84,5 @@
     <script>
         const routePerfilUpdate = @js(route('app.usuario.alterar-acao'));
     </script>
-    <script src="{{ asset('js/app_rpclinica/senha.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/senha.js') }}"></script>
 @endpush

@@ -327,5 +327,5 @@
     <input type="hidden" id="route-consulta-alertas" value="{{ route('app.api.consulta-paciente-alertas') }}">
     <input type="hidden" id="route-consulta-doc" value="{{ route('app.api.consulta-paciente-doc') }}">
 
-    <script src="{{ asset('/js/app_rpclinica/consulta-paciente.js') }}"></script>
+    <script src="{{ mix('/js/app_rpclinica/consulta-paciente.js') }}"></script>
 @endpush

@@ -262,5 +262,5 @@
 
 @section('scripts')
   
-    <script src="{{ asset('js/rpclinica/exame.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/exame.js') }}"></script>
 @endsection

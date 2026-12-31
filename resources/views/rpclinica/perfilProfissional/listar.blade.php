@@ -770,5 +770,5 @@
         const documentosPadrao = @js($documentosPadrao);
         const cdProfissional = @js($profissional->cd_profissional);
     </script>
-    <script src="{{ asset('js/rpclinica/perfil-profissional_atual.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/perfil-profissional_atual.js') }}"></script>
 @endsection

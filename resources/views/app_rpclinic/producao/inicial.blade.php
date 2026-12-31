@@ -329,5 +329,5 @@
     const routeProducoes = '/app_rpclinic/api/producoes';
     const routeRepasseConfirmar = '/app_rpclinic/api/repasse/confirmar';
 </script>
-<script src="{{ asset('/js/app_rpclinica/producao_medica.js') }}"></script>
+<script src="{{ mix('/js/app_rpclinica/producao_medica.js') }}"></script>
 @endpush

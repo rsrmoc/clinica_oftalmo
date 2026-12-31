@@ -305,11 +305,11 @@
 
   
 
-    <script src="{{ asset('/js/rpclinica/consultorio-paciente.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/consultorio-paciente.js') }}"></script>
 
   
 
-    <script src="{{ asset('/js/rpclinica/prontuario-eletronico.js') }}?v={{ file_exists(public_path('js/rpclinica/prontuario-eletronico.js')) ? filemtime(public_path('js/rpclinica/prontuario-eletronico.js')) : time() }}"></script>
+    <script src="{{ mix('/js/rpclinica/prontuario-eletronico.js') }}"></script>
 
  
 

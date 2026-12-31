@@ -212,7 +212,7 @@
         const routeAgendamentosDatas = @js(url('app_rpclinic/api/agendamentos-datas'));
     </script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-    <script src="{{ asset('js/app_rpclinica/documentos.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/documentos.js') }}"></script>
 @endpush
 
 

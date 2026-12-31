@@ -272,5 +272,5 @@
     <script>
         const procedimentos = @js($procedimentos);
     </script>
-    <script src="{{ asset('js/rpclinica/convenio.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/convenio.js') }}"></script>
 @endsection

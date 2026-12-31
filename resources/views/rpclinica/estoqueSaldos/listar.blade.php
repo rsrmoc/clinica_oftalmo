@@ -323,5 +323,5 @@
         });
     </script>
 
-    <script src="{{ asset('js/rpclinica/estoque_saldo.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque_saldo.js') }}"></script>
 @endsection

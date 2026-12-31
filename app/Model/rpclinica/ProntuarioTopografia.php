@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class ProntuarioTopografia extends Model
 {
-    protected $table = 'Prontuario_topografia';
+    protected $table = 'prontuario_topografia';
     protected $primaryKey = 'id';
 
     protected $fillable = [

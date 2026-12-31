@@ -1100,5 +1100,5 @@
     </script>
 
     <script src="{{ asset('js/simple-calendar/simple-calendar.js') }}"></script>
-    <script src="{{ asset('js/rpclinica/escala_medica.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/escala_medica.js') }}"></script>
 @endsection

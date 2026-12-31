@@ -376,5 +376,5 @@
         });
     </script>
 
-    <script src="{{ asset('js/rpclinica/estoque_saida-listar.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque_saida-listar.js') }}"></script>
 @endsection

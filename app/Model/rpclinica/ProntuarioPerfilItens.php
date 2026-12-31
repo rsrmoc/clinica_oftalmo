@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class ProntuarioPerfilItens extends Model
 {
-    protected $table = 'Prontuario_perfil_itens';
+    protected $table = 'prontuario_perfil_itens';
     protected $primaryKey = 'id';
 
     protected $fillable = [

@@ -117,7 +117,7 @@
     <input type="hidden" id="data-cd-paciente" value="{{ $paciente->cd_paciente }}">
     <input type="hidden" id="data-route-add-doc" value="{{ url('app_rpclinic/api/paciente-add-doc') }}">
 
-    <script src="{{ asset('js/app_rpclinica/paciente-add-doc.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/paciente-add-doc.js') }}"></script>
 @endpush
 
 

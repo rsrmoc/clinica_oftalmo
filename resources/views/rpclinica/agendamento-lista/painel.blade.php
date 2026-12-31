@@ -840,5 +840,5 @@
         const convenios = @js($parametros['convenio']);  
     </script>
     <script src="{{ asset('js/simple-calendar/simple-calendar.js') }}"></script>
-    <script src="{{ asset('js/rpclinica/agendamento-lista.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/agendamento-lista.js') }}"></script>
 @endsection

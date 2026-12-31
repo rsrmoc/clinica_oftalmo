@@ -93,6 +93,6 @@
 
 @section('scripts')
 
-<script src="{{ asset('js/rpclinica/comunicacao.js') }}"></script>
+<script src="{{ mix('js/rpclinica/comunicacao.js') }}"></script>
 
 @endsection

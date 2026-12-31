@@ -106,3 +106,8 @@ mix.js('resources/js/app_rpclinica/senha.js', 'public/js/app_rpclinica');
 mix.js('resources/js/app_rpclinica/escala_localidade.js', 'public/js/app_rpclinica');
 mix.js('resources/js/app_rpclinica/agendamento_externo.js', 'public/js/app_rpclinica');
 
+
+// Versionamento: cada build grava no mix-manifest.json um ?id= com o hash do arquivo.
+// As views carregam os arquivos com mix('js/...'), então o link muda sempre que o arquivo muda
+// e o navegador/Cloudflare não ficam presos na versão antiga.
+mix.version();

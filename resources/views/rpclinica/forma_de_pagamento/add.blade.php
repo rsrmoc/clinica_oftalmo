@@ -128,5 +128,5 @@
 @endsection
 
 @section('script')
-<script src="{{ asset('js/rpclinica/forma-pag-cadastro.js') }}"></script>
+<script src="{{ mix('js/rpclinica/forma-pag-cadastro.js') }}"></script>
 @endsection

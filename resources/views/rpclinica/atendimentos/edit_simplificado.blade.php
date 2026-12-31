@@ -231,6 +231,6 @@
     const listaExame = @js($listaExame);
     const dt_atual = @js(date('Y-m-d'));
  </script>
- <script src="{{ asset('js/rpclinica/atendimento-add.js') }}"></script>
+ <script src="{{ mix('js/rpclinica/atendimento-add.js') }}"></script>
  
 @endsection

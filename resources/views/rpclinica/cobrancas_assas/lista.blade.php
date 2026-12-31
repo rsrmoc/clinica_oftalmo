@@ -813,6 +813,6 @@
     </script>
     <script src="{{ asset('assets/plugins/datatables/js/jquery.datatables.min.js') }}"></script>
     <script
-        src="{{ asset('js/rpclinica/cobranca_assas.js') }}?v={{ file_exists(public_path('js/rpclinica/cobranca_assas.js')) ? filemtime(public_path('js/rpclinica/cobranca_assas.js')) : time() }}">
+        src="{{ mix('js/rpclinica/cobranca_assas.js') }}">
     </script>
 @endsection

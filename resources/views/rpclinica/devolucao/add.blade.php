@@ -118,5 +118,5 @@
 @endsection
 
 @section('scripts')
-    <script src="{{ asset('js/rpclinica/estoque-devolucao.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque-devolucao.js') }}"></script>
 @endsection

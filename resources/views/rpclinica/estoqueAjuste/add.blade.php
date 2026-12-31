@@ -272,5 +272,5 @@
         const lotes = @js($lotes);
         const produtos = @js($produtos);
     </script>
-    <script src="{{ asset('js/rpclinica/estoque-ajuste.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque-ajuste.js') }}"></script>
 @endsection

@@ -142,5 +142,5 @@
         const routePacienteDocBase = @js(url('app_rpclinic/paciente-doc'));
         const routePacienteHistBase = @js(url('app_rpclinic/paciente-hist'));
     </script>
-    <script src="{{ asset('js/app_rpclinica/paciente-list.js') }}"></script>
+    <script src="{{ mix('js/app_rpclinica/paciente-list.js') }}"></script>
 @endpush

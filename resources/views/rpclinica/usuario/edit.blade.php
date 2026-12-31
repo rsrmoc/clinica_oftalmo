@@ -226,5 +226,5 @@
         const especialidades = @js($especialidades);
         const usuario = @js($usuario);
     </script>
-    <script src="{{ asset('js/rpclinica/usuarios.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/usuarios.js') }}"></script>
 @endsection

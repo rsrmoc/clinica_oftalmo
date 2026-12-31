@@ -1288,21 +1288,21 @@
     </script>
 
     {{--
-    <script src="{{ asset('/js/rpclinica/consultorio-anamnese.js') }}"></script>
-    <script src="{{ asset('/js/rpclinica/consultorio-paciente.js') }}"></script>
-    <script src="{{ asset('/js/rpclinica/consultorio-documento.js') }}"></script>
-    <script src="{{ asset('/js/rpclinica/consultorio-receita.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/consultorio-anamnese.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/consultorio-paciente.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/consultorio-documento.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/consultorio-receita.js') }}"></script>
     --}}
 
-    <script src="{{ asset('/js/rpclinica/consultorio-paciente.js') }}"></script>
-    <script src="{{ asset('/js/rpclinica/painel-pediatrico.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/consultorio-paciente.js') }}"></script>
+    <script src="{{ mix('/js/rpclinica/painel-pediatrico.js') }}"></script>
 
     @if(($tabelas['tp_prontuario'] ?? 'consultorio')  == 'consultorio')
-        <script src="{{ asset('/js/rpclinica/consultorio-geral_novo.js') }}"></script>
+        <script src="{{ mix('/js/rpclinica/consultorio-geral_novo.js') }}"></script>
     @endif
 
     @if(($tabelas['tp_prontuario'] ?? 'consultorio')  == 'oftalmo')
-        <script src="{{ asset('/js/rpclinica/consultorio-oftalmologia.js') }}"></script>
+        <script src="{{ mix('/js/rpclinica/consultorio-oftalmologia.js') }}"></script>
     @endif
 
     <script src="{{ asset('/assets/plugins/jstree/jstree.min.js') }}"></script>

@@ -324,5 +324,5 @@
     const produtos = @js($produtos);
     const entradaProdutos = @js($entrada->entradaProdutos);
 </script>
-<script src="{{ asset('js/rpclinica/estoque-entrada.js') }}"></script>
+<script src="{{ mix('js/rpclinica/estoque-entrada.js') }}"></script>
 @endsection

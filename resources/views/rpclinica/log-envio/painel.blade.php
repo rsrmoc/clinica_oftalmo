@@ -754,5 +754,5 @@
         <script>
             const profLogado = @js(auth()->guard('rpclinica')->user()->cd_profissional);
         </script>
-        <script src="{{ asset('js/rpclinica/logs-envio.js') }}"></script>
+        <script src="{{ mix('js/rpclinica/logs-envio.js') }}"></script>
     @endsection

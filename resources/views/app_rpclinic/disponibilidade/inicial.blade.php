@@ -220,5 +220,5 @@
         const routeDisponibilidadeGet = '/app_rpclinic/api/disponibilidade-get';
         const routeDisponibilidadeDelete = '/app_rpclinic/api/disponibilidade-delete';
     </script>
-    <script src="{{ asset('/js/app_rpclinica/disponibilidade.js') }}"></script>
+    <script src="{{ mix('/js/app_rpclinica/disponibilidade.js') }}"></script>
 @endpush

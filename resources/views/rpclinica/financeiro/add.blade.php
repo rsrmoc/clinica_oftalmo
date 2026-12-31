@@ -828,5 +828,5 @@
 
     
 </script>
-<script src="{{ asset('js/rpclinica/financeiro-cadastro.js') }}"></script>
+<script src="{{ mix('js/rpclinica/financeiro-cadastro.js') }}"></script>
 @endsection

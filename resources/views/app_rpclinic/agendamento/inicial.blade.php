@@ -242,5 +242,5 @@
         const routeAgendamentos = @js(route('app.api.agendamentos'));
         const routeAgendamentosDatas = @js(route('app.api.agendamentos-datas'));
     </script>
-    <script src="{{ asset('/js/app_rpclinica/agendamento.js') }}"></script>
+    <script src="{{ mix('/js/app_rpclinica/agendamento.js') }}"></script>
 @endpush

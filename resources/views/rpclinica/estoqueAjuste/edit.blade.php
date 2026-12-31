@@ -276,5 +276,5 @@
 
         const ajusteProdutos = @js($ajuste->ajustesProdutos);
     </script>
-    <script src="{{ asset('js/rpclinica/estoque-ajuste.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque-ajuste.js') }}"></script>
 @endsection

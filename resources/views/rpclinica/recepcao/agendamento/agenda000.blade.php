@@ -586,6 +586,6 @@
         const horarioPadrao = @js($horariosPadrao);
     </script>
 
-    <script src="{{ asset('js/rpclinica/agendamento-agenda.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/agendamento-agenda.js') }}"></script>
 
 @endsection

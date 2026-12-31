@@ -1314,5 +1314,5 @@
         const empresa = @js($empresa);
     </script>
     <script src="{{ asset('js/simple-calendar/simple-calendar.js') }}"></script>
-    <script src="{{ asset('js/rpclinica/central-de-laudos.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/central-de-laudos.js') }}"></script>
 @endsection

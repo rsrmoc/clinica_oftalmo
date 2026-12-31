@@ -532,5 +532,5 @@
         const eventos = @js($eventos); 
         console.log(categorias);
     </script>
-    <script src="{{ asset('js/rpclinica/financeiro-edicao.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/financeiro-edicao.js') }}"></script>
 @endsection

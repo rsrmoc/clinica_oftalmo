@@ -279,5 +279,5 @@
         });
     </script>
 
-    <script src="{{ asset('js/rpclinica/estoque_transferencias.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque_transferencias.js') }}"></script>
 @endsection

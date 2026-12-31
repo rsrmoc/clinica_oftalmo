@@ -633,5 +633,5 @@
         window.empresa = @js($empresa ?? null);
     </script>
     <script src="{{ asset('js/simple-calendar/simple-calendar.js') }}"></script>
-    <script src="{{ asset('js/rpclinica/consultorio.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/consultorio.js') }}"></script>
 @endsection

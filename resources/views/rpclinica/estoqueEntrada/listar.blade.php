@@ -229,5 +229,5 @@
         const query = null;
     </script>
 
-    <script src="{{ asset('js/rpclinica/estoque_entrada-listar.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/estoque_entrada-listar.js') }}"></script>
 @endsection

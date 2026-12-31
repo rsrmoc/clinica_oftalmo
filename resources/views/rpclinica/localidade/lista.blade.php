@@ -223,7 +223,7 @@
 @endsection
 
 @section('scripts')
-<script src="{{ asset('js/rpclinica/localidade.js') }}"></script>
+<script src="{{ mix('js/rpclinica/localidade.js') }}"></script>
 <script>
     $(document).ready(function() {
         $('#modalUsuarios').on('shown.bs.modal', function () {

@@ -424,5 +424,5 @@
 @endsection
 
 @section('scripts')
-    <script src="{{ asset('js/rpclinica/fluxo-caixa.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/fluxo-caixa.js') }}"></script>
 @endsection

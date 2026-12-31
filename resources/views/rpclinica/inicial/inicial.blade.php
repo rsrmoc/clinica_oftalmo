@@ -629,15 +629,15 @@
     </script>
 
     @if($user->perfil?->dashboard_inicial=='exame')
-        <script src="{{ asset('js/rpclinica/inicial-dashboard-exames.js') }}"></script>
+        <script src="{{ mix('js/rpclinica/inicial-dashboard-exames.js') }}"></script>
     @endif
 
     @if($user->perfil?->dashboard_inicial=='consultorio')
-        <script src="{{ asset('js/rpclinica/inicial-dashboard-consultorio.js') }}"></script>
+        <script src="{{ mix('js/rpclinica/inicial-dashboard-consultorio.js') }}"></script>
     @endif
 
     @if($user->perfil?->dashboard_inicial=='escala_medica')
-        <script src="{{ asset('js/rpclinica/inicial-dashboard-escala-medica.js') }}"></script>
+        <script src="{{ mix('js/rpclinica/inicial-dashboard-escala-medica.js') }}"></script>
     @endif
 
 @endsection

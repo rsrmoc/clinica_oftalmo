@@ -111,5 +111,5 @@
     <script>
         const motivos = @js($motivos);
     </script>
-    <script src="{{ asset('js/rpclinica/motivo.js') }}"></script>
+    <script src="{{ mix('js/rpclinica/motivo.js') }}"></script>
 @endsection
