@@ -85,12 +85,23 @@
                                 @foreach ($item->itens as $subitem)
                                     <div class="col-md-3">
                                         <checkbox>
-                                            <label>
-                                                <input type="checkbox" name="itens[]" value="{{ $subitem->id }}"
-                                                    {{ (in_array((int) $subitem->id, $selecionados, true)) ? 'checked' : '' }}>
-                                                {{ $subitem->itens }}
-                                            </label>
-                                        </checkbox> 
+                                            @if ($subitem->sn_obrigatorio == 'S')
+                                                {{-- Item obrigatório: sempre marcado e travado. O checkbox desabilitado
+                                                     não é enviado no form, por isso o id vai no campo oculto --}}
+                                                <input type="hidden" name="itens[]" value="{{ $subitem->id }}">
+                                                <label title="Item obrigatório: não pode ser desmarcado" style="cursor: not-allowed;">
+                                                    <input type="checkbox" value="{{ $subitem->id }}" checked disabled>
+                                                    {{ $subitem->itens }}
+                                                    <i class="fa fa-lock text-muted" style="margin-left: 3px;"></i>
+                                                </label>
+                                            @else
+                                                <label>
+                                                    <input type="checkbox" name="itens[]" value="{{ $subitem->id }}"
+                                                        {{ (in_array((int) $subitem->id, $selecionados, true)) ? 'checked' : '' }}>
+                                                    {{ $subitem->itens }}
+                                                </label>
+                                            @endif
+                                        </checkbox>
                                         
                                     </div>
                                 @endforeach

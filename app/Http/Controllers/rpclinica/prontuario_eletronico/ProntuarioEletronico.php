@@ -81,6 +81,7 @@ use Carbon\Carbon;
 use Barryvdh\DomPDF\Facade\Pdf;
 use App\Model\rpclinica\Empresa;
 use App\Model\rpclinica\Profissional;
+use App\Model\rpclinica\ProntuarioConfiguracao;
 use Exception;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -106,7 +107,14 @@ class ProntuarioEletronico extends Controller
             abort(404);
         }
 
-        $agendamento = Agendamento::with('paciente', 'profissional','situacao')->findOrFail($cd_agendamento);
+        $prontuario_config = ProntuarioConfiguracao::first();
+        $agendamento = Agendamento::with('paciente', 'profissional', 'situacao')->findOrFail($cd_agendamento);
+
+        // sem a configuração dos botões (ou sem registro de configuração) o prontuário não abre: volta para a lista
+        if (!$prontuario_config || !$prontuario_config->botao_cancelar || !$prontuario_config->botao_andamento || !$prontuario_config->botao_atendido) {
+            return redirect()->route('lista.prontuario')
+                ->with('error', 'O sistema não está parametrizado corretamente! Verifique as configurações do prontuário.');
+        }
 
         // volta para a página anterior; se ela for o próprio prontuário (ou não houver), vai para a lista
         $voltarComErro = function ($mensagem) use ($request) {
@@ -133,38 +141,31 @@ class ProntuarioEletronico extends Controller
         if (optional($agendamento->getRelation('situacao'))->permite_atender != 'S') {
             return $voltarComErro('Pelas configurações do sistema, esse status de atendimento não é permitido.');
         }
-
-        // ao abrir o prontuário, o atendimento passa para a situação "em atendimento" (em_atend = 'S')
-        if (optional($agendamento->getRelation('situacao'))->em_atend != 'S') {
-
-            $situacao = AgendamentoSituacao::where('em_atend', 'S')->first();
-            if (empty($situacao)) {
-                return $voltarComErro('Situação de atendimento não configurada no sistema!');
-            }
-
-            $dados = ['situacao' => $situacao->cd_situacao];
-            // mantém o início original ao reabrir uma consulta
-            if (empty($agendamento->dt_inicio)) {
-                $dados['dt_inicio'] = date('Y-m-d H:i');
-                $dados['usuario_inicio'] = $usuario->cd_usuario;
-            }
-            // não troca o profissional do atendimento (usuário com sn_todos_agendamentos pode abrir de outro profissional)
-            if (empty($agendamento->cd_profissional) && $cd_profissional_usuario) {
-                $dados['cd_profissional'] = $cd_profissional_usuario;
-            }
-
-            DB::transaction(function () use ($agendamento, $dados, $situacao, $usuario) {
-                $agendamento->update($dados);
-
-                AgendamentoSituacaoLog::create([
-                    'cd_agendamento' => $agendamento->cd_agendamento,
-                    'situacao' => $situacao->cd_situacao,
-                    'cd_usuario' => $usuario->cd_usuario,
-                ]);
-            });
-
-            $agendamento->load('situacao');
+ 
+        $dados = ['situacao' => $prontuario_config->botao_andamento];
+        // mantém o início original ao reabrir uma consulta
+        if (empty($agendamento->dt_inicio)) {
+            $dados['dt_inicio'] = date('Y-m-d H:i');
+            $dados['usuario_inicio'] = $usuario->cd_usuario;
         }
+        // não troca o profissional do atendimento (usuário com sn_todos_agendamentos pode abrir de outro profissional)
+        if (empty($agendamento->cd_profissional) && $cd_profissional_usuario) {
+            $dados['cd_profissional'] = $cd_profissional_usuario;
+        }
+
+        DB::transaction(function () use ($agendamento, $dados, $prontuario_config, $usuario) {
+
+            $agendamento->update($dados);
+
+            AgendamentoSituacaoLog::create([
+                'cd_agendamento' => $agendamento->cd_agendamento,
+                'situacao' => $prontuario_config->botao_andamento,
+                'cd_usuario' => $usuario->cd_usuario,
+            ]);
+        });
+
+        $agendamento->load('situacao');
+
 
         $aparelhoOlho = AparelhoOlho::where('sn_ativo', 'S')->orderBy('nm_aparelho')->get();
         $aparelhoMedicao = AparelhoMedicao::orderBy('nm_aparelho')->get();
@@ -174,6 +175,7 @@ class ProntuarioEletronico extends Controller
             'aparelhoOlho' => $aparelhoOlho,
             'aparelhoMedicao' => $aparelhoMedicao,
             'triagemAnexos' => $this->triagemAnexos($agendamento),
+            'prontuario_config' => $prontuario_config,
         ]);
     }
 
@@ -187,7 +189,7 @@ class ProntuarioEletronico extends Controller
             ->get(['prontuario_triagem.*', 'prontuario_menu_itens.title as nm_exame', 'usuarios.nm_usuario']);
     }
 
-    public function json(Request $request, Agendamento $agendamento )
+    public function json(Request $request, Agendamento $agendamento)
     {
 
         // Anamnese oftalmológica
@@ -251,17 +253,17 @@ class ProntuarioEletronico extends Controller
         $tomografia_galilei = ProntuarioTomogCornGalilei::where('cd_agendamento', $agendamento->cd_agendamento)->get();
         $ceratometria = ProntuarioCeratometria::where('cd_agendamento', $agendamento->cd_agendamento)->get();
         // Perfil padrão do usuário logado (a regra de um único padrão é por usuário)
-        $etapa_padrao= ProntuarioPerfil::where('sn_ativo', 'S')->where('sn_padrao', 'S')
+        $etapa_padrao = ProntuarioPerfil::where('sn_ativo', 'S')->where('sn_padrao', 'S')
             ->where('cd_usuario', $request->user()->cd_usuario)
             ->first();
         // Sem perfil padrão: $form_padrao fica null e itens_perfil vem vazio, sem quebrar a tela
         $form_padrao = optional($etapa_padrao)->cd_pronturario_perfil;
         $menu = ProntuarioMenu::orderByRaw("order_menu")
-        ->with(['itens.itens_perfil' => function ($query) use ($form_padrao) {
-            $query->where('prontuario_perfil_itens.id_perfil', $form_padrao);
-        }])
-        ->where('sn_ativo','S')
-        ->selectRaw("id,menu")->get();
+            ->with(['itens.itens_perfil' => function ($query) use ($form_padrao) {
+                $query->where('prontuario_perfil_itens.id_perfil', $form_padrao);
+            }])
+            ->where('sn_ativo', 'S')
+            ->selectRaw("id,menu")->get();
         // Bloco preenchido no atendimento fica sempre visível no menu, mesmo fora do perfil
         $blocos_preenchidos = $this->blocosPreenchidos($agendamento);
         foreach ($menu as $grupo) {
@@ -281,7 +283,7 @@ class ProntuarioEletronico extends Controller
             ->get();
 
         $historico = Agendamento::where('cd_paciente', $agendamento->cd_paciente)
-            ->with('profissional','situacao')
+            ->with('profissional', 'situacao')
             ->whereNotIn('cd_agendamento', [$agendamento->cd_agendamento])
             ->orderBy('dt_agenda', 'desc')
             ->orderBy('hr_agenda', 'desc')
@@ -352,21 +354,43 @@ class ProntuarioEletronico extends Controller
             'aparelho_ceratometria' => $aparelho_ceratometria ?? [],
             'historico' => $historico ?? []
         ]);
-
     }
 
     // ---------- Impressão de documentos (PDF) ----------
 
     /** Blocos que têm documento próprio em impressao() (além do registro_atendimento_clinico) */
     private const TIPOS_IMPRESSAO_BLOCO = [
-        'bloco-triagem-enfermagem', 'bloco-biomicroscopia', 'bloco-pressao-intraocular', 'bloco-curva-tensional',
-        'bloco-gonioscopia', 'bloco-motilidade-ocular-extrinseca', 'bloco-mapeamento-retina',
-        'bloco-biometria', 'bloco-retinografia', 'bloco-paquimetria', 'bloco-campo-visual', 'bloco-oct-macula',
-        'bloco-oct-nervo-optico', 'bloco-topografia', 'bloco-tomografia-corneana_galilei',
-        'bloco-microscopia-especular-corneana', 'bloco-potencial-acuidade-macular', 'bloco-ceratometria',
-        'bloco-angiofluoresceinografia-afg', 'bloco-solicitacao-exames', 'bloco-solicitacao-cirurgia', 'bloco-prescricao-medicamentosa',
-        'bloco-receita-oculos', 'bloco-lentes-contato', 'bloco-orientacao-paciente', 'bloco-atestados-declaracoes',
-        'bloco-complemento-glaucoma', 'bloco-laudos', 'bloco-encaminhamento', 'bloco-apa', 'bloco-solicitacao-tratamento',
+        'bloco-triagem-enfermagem',
+        'bloco-biomicroscopia',
+        'bloco-pressao-intraocular',
+        'bloco-curva-tensional',
+        'bloco-gonioscopia',
+        'bloco-motilidade-ocular-extrinseca',
+        'bloco-mapeamento-retina',
+        'bloco-biometria',
+        'bloco-retinografia',
+        'bloco-paquimetria',
+        'bloco-campo-visual',
+        'bloco-oct-macula',
+        'bloco-oct-nervo-optico',
+        'bloco-topografia',
+        'bloco-tomografia-corneana_galilei',
+        'bloco-microscopia-especular-corneana',
+        'bloco-potencial-acuidade-macular',
+        'bloco-ceratometria',
+        'bloco-angiofluoresceinografia-afg',
+        'bloco-solicitacao-exames',
+        'bloco-solicitacao-cirurgia',
+        'bloco-prescricao-medicamentosa',
+        'bloco-receita-oculos',
+        'bloco-lentes-contato',
+        'bloco-orientacao-paciente',
+        'bloco-atestados-declaracoes',
+        'bloco-complemento-glaucoma',
+        'bloco-laudos',
+        'bloco-encaminhamento',
+        'bloco-apa',
+        'bloco-solicitacao-tratamento',
     ];
 
     public function impressao(Request $request, $tipo, Agendamento $agendamento)
@@ -409,8 +433,12 @@ class ProntuarioEletronico extends Controller
         // Exames com um resultado por olho (tabela ProntuarioOlhos): tipo => [cd_exame_olho, título, mensagem sem dados, largura do rótulo]
         $examesPorOlho = [
             'bloco-gonioscopia' => ['gonioscopia', 'Gonioscopia', 'Nenhuma gonioscopia registrada neste atendimento.', '72%'],
-            'bloco-motilidade-ocular-extrinseca' => ['motilidade-ocular', 'Motilidade ocular extrínseca',
-                'Nenhuma motilidade ocular extrínseca registrada neste atendimento.', '64%'],
+            'bloco-motilidade-ocular-extrinseca' => [
+                'motilidade-ocular',
+                'Motilidade ocular extrínseca',
+                'Nenhuma motilidade ocular extrínseca registrada neste atendimento.',
+                '64%'
+            ],
         ];
         if (isset($examesPorOlho[$tipo])) {
             [$exame, $titulo, $mensagemVazio, $larguraRotulo] = $examesPorOlho[$tipo];
@@ -433,15 +461,27 @@ class ProntuarioEletronico extends Controller
             'bloco-oct-macula' => ['OCT (Tomografia de Coerência Óptica) de Mácula', 'Nenhum OCT de mácula registrado neste atendimento.', null],
             'bloco-oct-nervo-optico' => ['OCT de Nervo Óptico', 'Nenhum OCT de nervo óptico registrado neste atendimento.', '78%'],
             'bloco-topografia' => ['Topografia', 'Nenhuma topografia registrada neste atendimento.', null],
-            'bloco-tomografia-corneana_galilei' => ['Tomografia de Córnea (Galilei)',
-                'Nenhuma tomografia de córnea (Galilei) registrada neste atendimento.', null],
-            'bloco-microscopia-especular-corneana' => ['Microscopia Especular de Córnea',
-                'Nenhuma microscopia especular de córnea registrada neste atendimento.', '69%'],
-            'bloco-potencial-acuidade-macular' => ['Potencial de Acuidade Macular (PAM)',
-                'Nenhum potencial de acuidade macular registrado neste atendimento.', '62%'],
+            'bloco-tomografia-corneana_galilei' => [
+                'Tomografia de Córnea (Galilei)',
+                'Nenhuma tomografia de córnea (Galilei) registrada neste atendimento.',
+                null
+            ],
+            'bloco-microscopia-especular-corneana' => [
+                'Microscopia Especular de Córnea',
+                'Nenhuma microscopia especular de córnea registrada neste atendimento.',
+                '69%'
+            ],
+            'bloco-potencial-acuidade-macular' => [
+                'Potencial de Acuidade Macular (PAM)',
+                'Nenhum potencial de acuidade macular registrado neste atendimento.',
+                '62%'
+            ],
             'bloco-ceratometria' => ['Ceratometria', 'Nenhuma ceratometria registrada neste atendimento.', null],
-            'bloco-angiofluoresceinografia-afg' => ['Angiofluoresceinografia (AFG)',
-                'Nenhuma angiofluoresceinografia registrada neste atendimento.', null],
+            'bloco-angiofluoresceinografia-afg' => [
+                'Angiofluoresceinografia (AFG)',
+                'Nenhuma angiofluoresceinografia registrada neste atendimento.',
+                null
+            ],
         ];
         if (isset($examesComplementares[$tipo])) {
             [$titulo, $mensagemVazio, $larguraRotulo] = $examesComplementares[$tipo];
@@ -571,8 +611,10 @@ class ProntuarioEletronico extends Controller
             $pdfs[] = $this->impressao($request, $tipo, $agendamento)->getContent();
         }
 
-        return $this->respostaPdf(count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
-            'documentos-' . $agendamento->cd_agendamento . '.pdf');
+        return $this->respostaPdf(
+            count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
+            'documentos-' . $agendamento->cd_agendamento . '.pdf'
+        );
     }
 
     /** Lista do modal de impressão: [tipo, titulo, marcado]; os documentos da conduta só entram se estiverem preenchidos */
@@ -594,9 +636,15 @@ class ProntuarioEletronico extends Controller
     private function blocosPreenchidos(Agendamento $agendamento)
     {
         $cd = $agendamento->cd_agendamento;
-        $tem = function ($v) { return $v !== null && trim((string) $v) !== ''; };
-        $temTexto = function ($html) { return trim(str_replace('&nbsp;', ' ', strip_tags((string) $html))) !== ''; };
-        $temOlho = function ($reg) use ($tem) { return $reg && ($tem($reg->od) || $tem($reg->oe)); };
+        $tem = function ($v) {
+            return $v !== null && trim((string) $v) !== '';
+        };
+        $temTexto = function ($html) {
+            return trim(str_replace('&nbsp;', ' ', strip_tags((string) $html))) !== '';
+        };
+        $temOlho = function ($reg) use ($tem) {
+            return $reg && ($tem($reg->od) || $tem($reg->oe));
+        };
         $temCampos = function ($reg, array $colunas) use ($tem) {
             if (!$reg) return false;
             foreach ($colunas as $coluna) {
@@ -627,7 +675,9 @@ class ProntuarioEletronico extends Controller
             return $temCampos($refracoes->get($exame), $colunas);
         };
         $temTextoLista = function ($registros) use ($temTexto) {
-            return $registros->contains(function ($r) use ($temTexto) { return $temTexto($r->conteudo); });
+            return $registros->contains(function ($r) use ($temTexto) {
+                return $temTexto($r->conteudo);
+            });
         };
 
         $blocos = [
@@ -659,7 +709,12 @@ class ProntuarioEletronico extends Controller
             'bloco-motilidade-ocular-extrinseca' => $temOlho($olhos->get('motilidade-ocular')),
             'bloco-cover-test' => $tem($descricoes->get('cover_test')),
             'bloco-reflexos' => $temCampos(ProntuarioReflexos::where('cd_agendamento', $cd)->orderBy('id')->first(), [
-                'fotomotor_direto_od', 'fotomotor_direto_oe', 'consensual_od', 'consensual_oe', 'dpar_od', 'dpar_oe',
+                'fotomotor_direto_od',
+                'fotomotor_direto_oe',
+                'consensual_od',
+                'consensual_oe',
+                'dpar_od',
+                'dpar_oe',
             ]),
             'bloco-informacoes-adicionais' => $tem($descricoes->get('inf_adicionais')),
             'bloco-campo-confrontacao' => $tem($descricoes->get('campo_confrontacao')),
@@ -703,7 +758,9 @@ class ProntuarioEletronico extends Controller
         $glaucoma = ProntuarioComplementoGlaucoma::where('cd_agendamento', $agendamento->cd_agendamento)->orderByDesc('id')->first();
         $glaucomaPreenchido = $glaucoma && (
             collect($glaucoma->medicamentos ?: [])->contains(function ($linha) {
-                return collect((array) $linha)->filter(function ($v) { return trim((string) $v) !== ''; })->isNotEmpty();
+                return collect((array) $linha)->filter(function ($v) {
+                    return trim((string) $v) !== '';
+                })->isNotEmpty();
             })
             || trim(strip_tags((string) $glaucoma->anamnese)) !== ''
             || trim((string) $glaucoma->relato_tratamento) !== ''
@@ -729,7 +786,9 @@ class ProntuarioEletronico extends Controller
     private function curvaTensionalImpressao(Agendamento $agendamento)
     {
         return ProntuarioCurvaTensional::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->with(['horas' => function ($q) { $q->orderBy('id'); }])->orderBy('id')->first();
+            ->with(['horas' => function ($q) {
+                $q->orderBy('id');
+            }])->orderBy('id')->first();
     }
 
     /** Nomes dos aparelhos de medição: tabela aparelho_medicao + valores fixos usados em alguns selects da tela */
@@ -808,18 +867,28 @@ class ProntuarioEletronico extends Controller
     private function examesComplementaresImpressao(Agendamento $agendamento, array $somente = null)
     {
         $cd = $agendamento->cd_agendamento;
-        $quer = function ($bloco) use ($somente) { return $somente === null || in_array($bloco, $somente, true); };
-        $tem = function ($v) { return $v !== null && trim((string) $v) !== ''; };
+        $quer = function ($bloco) use ($somente) {
+            return $somente === null || in_array($bloco, $somente, true);
+        };
+        $tem = function ($v) {
+            return $v !== null && trim((string) $v) !== '';
+        };
         // Junta as partes preenchidas ("13 D · 2 mm · a 3°")
         $juntar = function (array $partes, $separador) use ($tem) {
-            $partes = array_filter($partes, function ($p) use ($tem) { return $tem($p[1]); });
-            return implode($separador, array_map(function ($p) { return sprintf($p[0], trim((string) $p[1])); }, $partes));
+            $partes = array_filter($partes, function ($p) use ($tem) {
+                return $tem($p[1]);
+            });
+            return implode($separador, array_map(function ($p) {
+                return sprintf($p[0], trim((string) $p[1]));
+            }, $partes));
         };
         $tabela = function ($titulo, array $linhas, array $opcoes = []) use ($tem) {
             $linhas = array_values(array_filter($linhas, function ($l) use ($tem) {
                 return count(array_filter($l[1], $tem)) > 0;
             }));
-            $textos = array_values(array_filter($opcoes['textos'] ?? [], function ($t) use ($tem) { return $tem($t[1]); }));
+            $textos = array_values(array_filter($opcoes['textos'] ?? [], function ($t) use ($tem) {
+                return $tem($t[1]);
+            }));
             $aparelho = $opcoes['aparelho'] ?? null;
             if (empty($linhas) && empty($textos) && !($aparelho && $tem($aparelho[1]))) return null;
             return [
@@ -863,7 +932,9 @@ class ProntuarioEletronico extends Controller
 
         // Biometria: uma linha por medida
         $biometria = $quer('bloco-biometria') ? $tabela('Biometria', ProntuarioBiometria::where('cd_agendamento', $cd)->orderBy('id')->get()
-            ->map(function ($m) { return [$m->descricao, [$m->od, $m->oe]]; })->all()) : null;
+            ->map(function ($m) {
+                return [$m->descricao, [$m->od, $m->oe]];
+            })->all()) : null;
 
         $cv = $quer('bloco-campo-visual') ? ProntuarioCampoVisual::where('cd_agendamento', $cd)->orderBy('id')->first() : null;
         $campoVisual = $cv ? $tabela('Campo visual', [
@@ -930,11 +1001,18 @@ class ProntuarioEletronico extends Controller
         $galilei = null;
         if ($gal) {
             $linhas = [];
-            foreach ([
-                'plano' => 'Mais plano (K1)', 'curvo' => 'Mais curvo (K2)', 'astigmatismo' => 'Astigmatismo',
-                'kmax' => 'Kmax (ápice)', 'kmedio' => 'K médio', 'fino' => 'Ponto mais fino',
-                'kappa' => 'Distância kappa', 'kpi' => 'KPI',
-            ] as $campo => $rotulo) {
+            foreach (
+                [
+                    'plano' => 'Mais plano (K1)',
+                    'curvo' => 'Mais curvo (K2)',
+                    'astigmatismo' => 'Astigmatismo',
+                    'kmax' => 'Kmax (ápice)',
+                    'kmedio' => 'K médio',
+                    'fino' => 'Ponto mais fino',
+                    'kappa' => 'Distância kappa',
+                    'kpi' => 'KPI',
+                ] as $campo => $rotulo
+            ) {
                 $linhas[] = [$rotulo, [$gal->{$campo . '_d'}, $gal->{$campo . '_e'}]];
             }
             $galilei = $tabela('Tomografia de córnea (Galilei)', $linhas, [
@@ -999,7 +1077,9 @@ class ProntuarioEletronico extends Controller
     private function condutaImpressao(Agendamento $agendamento)
     {
         $cd = $agendamento->cd_agendamento;
-        $tem = function ($v) { return $v !== null && trim((string) $v) !== ''; };
+        $tem = function ($v) {
+            return $v !== null && trim((string) $v) !== '';
+        };
         $html = function ($v) {
             $v = preg_replace('/[\x{200B}-\x{200D}\x{2060}\x{FEFF}]/u', '', (string) $v);
             if (trim(str_replace('&nbsp;', ' ', strip_tags($v))) === '') return null;
@@ -1013,15 +1093,23 @@ class ProntuarioEletronico extends Controller
         };
         $data = function ($v) {
             if (!$v) return null;
-            try { return Carbon::parse($v)->format('d/m/Y'); } catch (\Throwable $e) { return null; }
+            try {
+                return Carbon::parse($v)->format('d/m/Y');
+            } catch (\Throwable $e) {
+                return null;
+            }
         };
         // Tabela O.D./O.E. só com as colunas que têm valor em algum olho; null se nenhuma
         $tabelaOlhos = function ($reg, array $colunas) use ($tem) {
-            $colunas = array_filter($colunas, function ($c) use ($reg, $tem) { return $tem($reg->{$c[0]}) || $tem($reg->{$c[1]}); });
+            $colunas = array_filter($colunas, function ($c) use ($reg, $tem) {
+                return $tem($reg->{$c[0]}) || $tem($reg->{$c[1]});
+            });
             if (!$colunas) return null;
             $linhas = [];
             foreach (['Direito' => 0, 'Esquerdo' => 1] as $rotulo => $i) {
-                $linhas[] = [$rotulo, array_map(function ($c) use ($reg, $i) { return $reg->{$c[$i]}; }, array_values($colunas))];
+                $linhas[] = [$rotulo, array_map(function ($c) use ($reg, $i) {
+                    return $reg->{$c[$i]};
+                }, array_values($colunas))];
             }
             return ['colunas' => array_keys($colunas), 'linhas' => $linhas];
         };
@@ -1030,30 +1118,40 @@ class ProntuarioEletronico extends Controller
 
         // Solicitação de exames (+ observação geral, gravada em ProntuarioDescricao)
         $exames = ProntuarioSolicitacaoExames::where('cd_agendamento', $cd)->orderBy('id')->get()
-            ->filter(function ($e) use ($tem) { return $tem($e->exame); })
+            ->filter(function ($e) use ($tem) {
+                return $tem($e->exame);
+            })
             ->map(function ($e) use ($lateralidade, $html) {
                 return ['nome' => $e->exame, 'etiqueta' => $lateralidade($e->lateralidade), 'texto' => $html($e->comentario)];
             })->values()->all();
         $observacaoExames = $html(ProntuarioDescricao::where('cd_agendamento', $cd)->where('cd_exame_olho', 'solic_exames_obs')->value('ds_exame'));
 
         $cirurgias = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $cd)->orderBy('id')->get()
-            ->filter(function ($c) use ($tem) { return $tem($c->cirurgia); })
+            ->filter(function ($c) use ($tem) {
+                return $tem($c->cirurgia);
+            })
             ->map(function ($c) use ($lateralidade, $html) {
                 return ['nome' => $c->cirurgia, 'etiqueta' => $lateralidade($c->lateralidade), 'texto' => $html($c->comentario)];
             })->values()->all();
 
         $apa = ProntuarioApa::where('cd_agendamento', $cd)->orderBy('id')->pluck('exame')
-            ->filter($tem)->map(function ($nome) { return ['nome' => $nome, 'etiqueta' => null, 'texto' => null]; })->values()->all();
+            ->filter($tem)->map(function ($nome) {
+                return ['nome' => $nome, 'etiqueta' => null, 'texto' => null];
+            })->values()->all();
 
         $encaminhamentos = ProntuarioEncaminhamento::where('cd_agendamento', $cd)->orderBy('id')->get()
-            ->filter(function ($e) use ($tem) { return $tem($e->especialista); })
+            ->filter(function ($e) use ($tem) {
+                return $tem($e->especialista);
+            })
             ->map(function ($e) use ($html, $data) {
                 return ['nome' => $e->especialista, 'etiqueta' => $data($e->data), 'texto' => $html($e->comentario)];
             })->values()->all();
 
         // Prescrição medicamentosa: posologia numa linha; olho só quando informado
         $prescricoes = ProntuarioPrescricao::where('cd_agendamento', $cd)->orderBy('id')->get()
-            ->filter(function ($p) use ($tem) { return $tem($p->titulo); })
+            ->filter(function ($p) use ($tem) {
+                return $tem($p->titulo);
+            })
             ->map(function ($p) use ($tem, $html, $lateralidade) {
                 $detalhe = array_filter([
                     $tem($p->laboratorio) ? mb_convert_case(mb_strtolower(trim($p->laboratorio)), MB_CASE_TITLE) : null,
@@ -1107,8 +1205,10 @@ class ProntuarioEletronico extends Controller
                 'tipo' => 'gelatinosa',
                 'titulo' => 'Lente gelatinosa',
                 'tabela' => $tabelaOlhos($lc, [
-                    'Esférico' => ['gel_esferico_od', 'gel_esferico_oe'], 'Cilíndrico' => ['gel_cilindrico_od', 'gel_cilindrico_oe'],
-                    'Eixo' => ['gel_eixo_od', 'gel_eixo_oe'], 'Adição' => ['gel_adicao_od', 'gel_adicao_oe'],
+                    'Esférico' => ['gel_esferico_od', 'gel_esferico_oe'],
+                    'Cilíndrico' => ['gel_cilindrico_od', 'gel_cilindrico_oe'],
+                    'Eixo' => ['gel_eixo_od', 'gel_eixo_oe'],
+                    'Adição' => ['gel_adicao_od', 'gel_adicao_oe'],
                     'Acuidade visual' => ['gel_av_od', 'gel_av_oe'],
                 ]),
                 'caixas' => array_filter(['Marca da lente' => $lc->gel_marca], $tem),
@@ -1121,9 +1221,12 @@ class ProntuarioEletronico extends Controller
                 'tipo' => 'rigida',
                 'titulo' => 'Lente rígida',
                 'tabela' => $tabelaOlhos($lc, [
-                    'Modelo' => ['rig_modelo_od', 'rig_modelo_oe'], 'Curva base' => ['rig_curva_base_od', 'rig_curva_base_oe'],
-                    'Diâmetro' => ['rig_diametro_od', 'rig_diametro_oe'], 'Grau' => ['rig_grau_od', 'rig_grau_oe'],
-                    'Fabricante' => ['rig_fabricante_od', 'rig_fabricante_oe'], 'Acuidade visual' => ['rig_av_od', 'rig_av_oe'],
+                    'Modelo' => ['rig_modelo_od', 'rig_modelo_oe'],
+                    'Curva base' => ['rig_curva_base_od', 'rig_curva_base_oe'],
+                    'Diâmetro' => ['rig_diametro_od', 'rig_diametro_oe'],
+                    'Grau' => ['rig_grau_od', 'rig_grau_oe'],
+                    'Fabricante' => ['rig_fabricante_od', 'rig_fabricante_oe'],
+                    'Acuidade visual' => ['rig_av_od', 'rig_av_oe'],
                 ]),
                 'caixas' => [],
                 'orientacoes' => $html($lc->rig_orientacao),
@@ -1142,8 +1245,12 @@ class ProntuarioEletronico extends Controller
             $d = preg_replace('/\D/', '', (string) $v);
             return strlen($d) === 11 ? substr($d, 0, 3) . '.' . substr($d, 3, 3) . '.' . substr($d, 6, 3) . '-' . substr($d, 9) : trim((string) $v);
         };
-        $hora = function ($v) { return preg_match('/^(\d{1,2}):(\d{2})/', (string) $v, $m) ? $m[1] . 'h' . $m[2] : null; };
-        $caixa = function ($rotulo, $valor, $detalhe = null, $destaque = false) { return compact('rotulo', 'valor', 'detalhe', 'destaque'); };
+        $hora = function ($v) {
+            return preg_match('/^(\d{1,2}):(\d{2})/', (string) $v, $m) ? $m[1] . 'h' . $m[2] : null;
+        };
+        $caixa = function ($rotulo, $valor, $detalhe = null, $destaque = false) {
+            return compact('rotulo', 'valor', 'detalhe', 'destaque');
+        };
         $cpfPaciente = $tem($paciente->cpf ?? null) ? $cpfFormatado($paciente->cpf) : null;
         if ($at && $at->sn_afastamento) {
             $dia = $data($at->afast_data) ?: $dataAtendimento;
@@ -1195,8 +1302,10 @@ class ProntuarioEletronico extends Controller
                 $documentos[] = [
                     'titulo' => 'Declaração para acompanhante',
                     'titulo_documento' => 'Declaração de Comparecimento',
-                    'caixas' => array_merge($quadrosComparecimento,
-                        $nomeAcomp ? [$caixa('Acompanhante', $nomeAcomp, $cpfAcomp ? 'CPF ' . $cpfAcomp : null)] : []),
+                    'caixas' => array_merge(
+                        $quadrosComparecimento,
+                        $nomeAcomp ? [$caixa('Acompanhante', $nomeAcomp, $cpfAcomp ? 'CPF ' . $cpfAcomp : null)] : []
+                    ),
                     'texto' => $inicio . ' acompanhado(a)'
                         . ($nomeAcomp ? ' por Sr(a). ' . $nomeAcomp . ($cpfAcomp ? ', inscrito(a) no CPF sob o número ' . $cpfAcomp . ',' : '') : '')
                         . $fim,
@@ -1207,7 +1316,9 @@ class ProntuarioEletronico extends Controller
         $maisInfoAtestado = $at ? $html($at->mais_informacoes) : null;
 
         $laudos = $this->listaLaudos($agendamento)
-            ->filter(function ($l) use ($html, $tem) { return $html($l->conteudo) || $tem($l->observacao); })
+            ->filter(function ($l) use ($html, $tem) {
+                return $html($l->conteudo) || $tem($l->observacao);
+            })
             ->map(function ($l) use ($html, $tem) {
                 return [
                     'titulo' => $l->sn_exibir_nome && $tem($l->titulo) ? $l->titulo : null,
@@ -1217,16 +1328,36 @@ class ProntuarioEletronico extends Controller
             })->values()->all();
 
         $orientacoes = ProntuarioOrientacaoPaciente::where('cd_agendamento', $cd)->orderBy('id')->get()
-            ->filter(function ($o) use ($html) { return $html($o->conteudo); })
-            ->map(function ($o) use ($html) { return ['titulo' => $o->titulo, 'texto' => $html($o->conteudo)]; })
+            ->filter(function ($o) use ($html) {
+                return $html($o->conteudo);
+            })
+            ->map(function ($o) use ($html) {
+                return ['titulo' => $o->titulo, 'texto' => $html($o->conteudo)];
+            })
             ->values()->all();
 
         // Solicitação de tratamento: uma tabela de doses (injeção) ou sessões (laserterapia) por tratamento
-        $vias = ['intravitrea' => 'Intravítrea', 'subconjuntival' => 'Subconjuntival', 'subtenoniana' => 'Subtenoniana',
-            'intracameral' => 'Intracameral', 'peribulbar' => 'Peribulbar', 'retrobulbar' => 'Retrobulbar',
-            'intralesional' => 'Intralesional', 'perilesional' => 'Perilesional', 'subcutanea' => 'Subcutânea', 'intramuscular' => 'Intramuscular'];
-        $lasers = ['argonio' => 'Argônio', 'co2' => 'CO2', 'diodo' => 'Diodo', 'excimer' => 'Excimer',
-            'femtosegundo' => 'Femtosegundo', 'infravermelho' => 'Infravermelho', 'ndyag' => 'Nd:YAG'];
+        $vias = [
+            'intravitrea' => 'Intravítrea',
+            'subconjuntival' => 'Subconjuntival',
+            'subtenoniana' => 'Subtenoniana',
+            'intracameral' => 'Intracameral',
+            'peribulbar' => 'Peribulbar',
+            'retrobulbar' => 'Retrobulbar',
+            'intralesional' => 'Intralesional',
+            'perilesional' => 'Perilesional',
+            'subcutanea' => 'Subcutânea',
+            'intramuscular' => 'Intramuscular'
+        ];
+        $lasers = [
+            'argonio' => 'Argônio',
+            'co2' => 'CO2',
+            'diodo' => 'Diodo',
+            'excimer' => 'Excimer',
+            'femtosegundo' => 'Femtosegundo',
+            'infravermelho' => 'Infravermelho',
+            'ndyag' => 'Nd:YAG'
+        ];
         $tratamentos = ProntuarioTratamento::where('cd_agendamento', $cd)->with('doses')->orderBy('id')->get()
             ->map(function ($t) use ($vias, $lasers, $lateralidade, $tem, $html) {
                 $injecao = $t->tipo_tratamento === 'injecao';
@@ -1251,7 +1382,9 @@ class ProntuarioEletronico extends Controller
                     'outras_informacoes' => $html($t->outras_informacoes),
                 ];
             })
-            ->filter(function ($t) { return $t['linhas'] || $t['outras_informacoes']; })
+            ->filter(function ($t) {
+                return $t['linhas'] || $t['outras_informacoes'];
+            })
             ->values()->all();
 
         return [
@@ -1281,9 +1414,15 @@ class ProntuarioEletronico extends Controller
     private function impressaoPrescricao(Request $request, Agendamento $agendamento)
     {
         $itens = $this->prescricoesImpressao($agendamento);
-        $controle = array_values(array_filter($itens, function ($i) { return $i['controle_especial']; }));
-        $antimicrobianos = array_values(array_filter($itens, function ($i) { return !$i['controle_especial'] && $i['antimicrobiano']; }));
-        $comuns = array_values(array_filter($itens, function ($i) { return !$i['controle_especial'] && !$i['antimicrobiano']; }));
+        $controle = array_values(array_filter($itens, function ($i) {
+            return $i['controle_especial'];
+        }));
+        $antimicrobianos = array_values(array_filter($itens, function ($i) {
+            return !$i['controle_especial'] && $i['antimicrobiano'];
+        }));
+        $comuns = array_values(array_filter($itens, function ($i) {
+            return !$i['controle_especial'] && !$i['antimicrobiano'];
+        }));
 
         $pdfs = [];
         if ($comuns || !$itens) {
@@ -1297,8 +1436,10 @@ class ProntuarioEletronico extends Controller
             $pdfs[] = $this->renderizarPdf($request, $agendamento, 'bloco_receita_controle_especial', ['item' => $item]);
         }
 
-        return $this->respostaPdf(count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
-            'prescricao-' . $agendamento->cd_agendamento . '.pdf');
+        return $this->respostaPdf(
+            count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
+            'prescricao-' . $agendamento->cd_agendamento . '.pdf'
+        );
     }
 
     /**
@@ -1321,8 +1462,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        return $this->respostaPdf(count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
-            'lentes-contato-' . $agendamento->cd_agendamento . '.pdf');
+        return $this->respostaPdf(
+            count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
+            'lentes-contato-' . $agendamento->cd_agendamento . '.pdf'
+        );
     }
 
     /**
@@ -1343,8 +1486,10 @@ class ProntuarioEletronico extends Controller
             $pdfs[] = $this->renderizarPdf($request, $agendamento, 'bloco_atestado', ['documento' => null, 'observacoes' => null]);
         }
 
-        return $this->respostaPdf(count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
-            'atestados-' . $agendamento->cd_agendamento . '.pdf');
+        return $this->respostaPdf(
+            count($pdfs) === 1 ? $pdfs[0] : $this->juntarPdfs($pdfs),
+            'atestados-' . $agendamento->cd_agendamento . '.pdf'
+        );
     }
 
     /**
@@ -1354,10 +1499,16 @@ class ProntuarioEletronico extends Controller
      */
     private function complementoGlaucomaImpressao(Request $request, Agendamento $agendamento)
     {
-        $tem = function ($v) { return trim((string) $v) !== ''; };
+        $tem = function ($v) {
+            return trim((string) $v) !== '';
+        };
         $data = function ($v) {
             if (!$v) return null;
-            try { return Carbon::parse($v)->format('d/m/Y'); } catch (\Throwable $e) { return null; }
+            try {
+                return Carbon::parse($v)->format('d/m/Y');
+            } catch (\Throwable $e) {
+                return null;
+            }
         };
         $cpf = function ($v) {
             $d = preg_replace('/\D/', '', (string) $v);
@@ -1374,9 +1525,13 @@ class ProntuarioEletronico extends Controller
 
         // Medicamento da tela -> chave do quadro "Tratamento indicado" e do termo
         $chaves = [
-            'Timolol 0,5%' => 'timolol', 'Brinzolamida' => 'brinzolamida', 'Brimonidina tartarato 2 mg/ml' => 'brimonidina',
-            'Cloridrato de dorzolamida 2%' => 'dorzolamida', 'Travaprost 0,004% 2,5ml' => 'travoprosta',
-            'Latanoprost 0,005% 2,5ml' => 'latanoprosta', 'Bimatoprost 0,03% 3ml' => 'bimatoprosta',
+            'Timolol 0,5%' => 'timolol',
+            'Brinzolamida' => 'brinzolamida',
+            'Brimonidina tartarato 2 mg/ml' => 'brimonidina',
+            'Cloridrato de dorzolamida 2%' => 'dorzolamida',
+            'Travaprost 0,004% 2,5ml' => 'travoprosta',
+            'Latanoprost 0,005% 2,5ml' => 'latanoprosta',
+            'Bimatoprost 0,03% 3ml' => 'bimatoprosta',
         ];
         $olhos = ['OD' => 'Olho direito', 'OE' => 'Olho esquerdo', 'AO' => 'Ambos os olhos'];
 
@@ -1387,7 +1542,9 @@ class ProntuarioEletronico extends Controller
             $linha = [
                 'medicamento' => $tem($m['medicamento'] ?? null) ? $m['medicamento'] : null,
                 'detalhe' => $juntar([$m['posologia'] ?? null, $olhos[$m['olho'] ?? ''] ?? null], ' · '),
-                'mes1' => $m['mes1'] ?? null, 'mes2' => $m['mes2'] ?? null, 'mes3' => $m['mes3'] ?? null,
+                'mes1' => $m['mes1'] ?? null,
+                'mes2' => $m['mes2'] ?? null,
+                'mes3' => $m['mes3'] ?? null,
             ];
             if (!array_filter($linha, $tem)) continue;
             $linhas[] = $linha;
@@ -1403,7 +1560,11 @@ class ProntuarioEletronico extends Controller
 
         $idade = null;
         if ($paciente && $paciente->dt_nasc) {
-            try { $idade = Carbon::parse($paciente->dt_nasc)->age; } catch (\Throwable $e) { $idade = null; }
+            try {
+                $idade = Carbon::parse($paciente->dt_nasc)->age;
+            } catch (\Throwable $e) {
+                $idade = null;
+            }
         }
         $cidadeUf = $paciente ? $juntar([$paciente->cidade, $paciente->uf], '/') : null;
 
@@ -1465,14 +1626,28 @@ class ProntuarioEletronico extends Controller
     /** Medicamentos prescritos no atendimento, com os textos já montados para a receita */
     private function prescricoesImpressao(Agendamento $agendamento)
     {
-        $tem = function ($v) { return $v !== null && trim((string) $v) !== ''; };
-        $minuscula = function ($v) { $v = trim($v); return mb_strtolower(mb_substr($v, 0, 1)) . mb_substr($v, 1); };
+        $tem = function ($v) {
+            return $v !== null && trim((string) $v) !== '';
+        };
+        $minuscula = function ($v) {
+            $v = trim($v);
+            return mb_strtolower(mb_substr($v, 0, 1)) . mb_substr($v, 1);
+        };
         $olhos = ['od' => 'no olho direito', 'oe' => 'no olho esquerdo', 'ao' => 'em ambos os olhos', 'ambos' => 'em ambos os olhos'];
-        $vias = ['ocular' => 'Uso ocular', 'oral' => 'Uso oral', 'sublingual' => 'Uso sublingual', 'uso tópico' => 'Uso tópico',
-            'intramuscular' => 'Uso intramuscular', 'intravenosa' => 'Uso intravenoso', 'inalatória' => 'Uso inalatório'];
+        $vias = [
+            'ocular' => 'Uso ocular',
+            'oral' => 'Uso oral',
+            'sublingual' => 'Uso sublingual',
+            'uso tópico' => 'Uso tópico',
+            'intramuscular' => 'Uso intramuscular',
+            'intravenosa' => 'Uso intravenoso',
+            'inalatória' => 'Uso inalatório'
+        ];
 
         return ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)->orderBy('id')->get()
-            ->filter(function ($p) use ($tem) { return $tem($p->titulo); })
+            ->filter(function ($p) use ($tem) {
+                return $tem($p->titulo);
+            })
             ->map(function ($p) use ($tem, $minuscula, $olhos, $vias) {
                 // "Aplicar 2 gotas no olho direito, de 1 em 1 hora, por 1 semana."
                 $aplicar = $tem($p->dose) ? 'Aplicar ' . trim($p->dose) : null;
@@ -1522,11 +1697,46 @@ class ProntuarioEletronico extends Controller
         $numero = (int) $m[1];
         $unidade = trim($m[2]);
         $primeira = mb_strtolower(preg_replace('/s$/u', '', (string) strtok($unidade, ' -')));
-        $feminino = in_array($primeira, ['caixa', 'bisnaga', 'cápsula', 'capsula', 'pílula', 'pilula', 'ampola', 'unidade', 'gota',
-            'seringa', 'bolsa', 'lata', 'drágea', 'dragea', 'pastilha'], true);
+        $feminino = in_array($primeira, [
+            'caixa',
+            'bisnaga',
+            'cápsula',
+            'capsula',
+            'pílula',
+            'pilula',
+            'ampola',
+            'unidade',
+            'gota',
+            'seringa',
+            'bolsa',
+            'lata',
+            'drágea',
+            'dragea',
+            'pastilha'
+        ], true);
 
-        $ate19 = ['', $feminino ? 'uma' : 'um', $feminino ? 'duas' : 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez',
-            'onze', 'doze', 'treze', 'catorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove'];
+        $ate19 = [
+            '',
+            $feminino ? 'uma' : 'um',
+            $feminino ? 'duas' : 'dois',
+            'três',
+            'quatro',
+            'cinco',
+            'seis',
+            'sete',
+            'oito',
+            'nove',
+            'dez',
+            'onze',
+            'doze',
+            'treze',
+            'catorze',
+            'quinze',
+            'dezesseis',
+            'dezessete',
+            'dezoito',
+            'dezenove'
+        ];
         $dezenas = [2 => 'vinte', 'trinta', 'quarenta', 'cinquenta', 'sessenta', 'setenta', 'oitenta', 'noventa'];
         $centenas = [1 => 'cento', 'duzentos', 'trezentos', 'quatrocentos', 'quinhentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos'];
 
@@ -1548,8 +1758,10 @@ class ProntuarioEletronico extends Controller
 
     private function gerarPdf(Request $request, Agendamento $agendamento, $view, $prefixoArquivo, array $extras)
     {
-        return $this->respostaPdf($this->renderizarPdf($request, $agendamento, $view, $extras),
-            $prefixoArquivo . '-' . $agendamento->cd_agendamento . '.pdf');
+        return $this->respostaPdf(
+            $this->renderizarPdf($request, $agendamento, $view, $extras),
+            $prefixoArquivo . '-' . $agendamento->cd_agendamento . '.pdf'
+        );
     }
 
     private function respostaPdf($conteudo, $arquivo)
@@ -1585,7 +1797,11 @@ class ProntuarioEletronico extends Controller
 
         $idade = null;
         if ($paciente && $paciente->dt_nasc) {
-            try { $idade = Carbon::parse($paciente->dt_nasc)->age; } catch (\Throwable $e) { $idade = null; }
+            try {
+                $idade = Carbon::parse($paciente->dt_nasc)->age;
+            } catch (\Throwable $e) {
+                $idade = null;
+            }
         }
 
         $agora = Carbon::now()->locale('pt_BR');
@@ -1736,12 +1952,19 @@ class ProntuarioEletronico extends Controller
         $magnitude = pow(10, floor(log10($bruto)));
         $passo = $magnitude * 10;
         foreach ([1, 2, 2.5, 5] as $fator) {
-            if ($bruto <= $fator * $magnitude) { $passo = $fator * $magnitude; break; }
+            if ($bruto <= $fator * $magnitude) {
+                $passo = $fator * $magnitude;
+                break;
+            }
         }
         $topo = ceil($maximo / $passo) * $passo;
 
-        $largura = 700; $altura = 300;
-        $esq = 62; $dir = 680; $cima = 40; $baixo = 248;
+        $largura = 700;
+        $altura = 300;
+        $esq = 62;
+        $dir = 680;
+        $cima = 40;
+        $baixo = 248;
         $x = function ($i) use ($pontos, $esq, $dir) {
             $n = count($pontos);
             return $n > 1 ? $esq + ($dir - $esq) * $i / ($n - 1) : ($esq + $dir) / 2;
@@ -1749,9 +1972,14 @@ class ProntuarioEletronico extends Controller
         $y = function ($v) use ($topo, $cima, $baixo) {
             return $baixo - ($baixo - $cima) * $v / $topo;
         };
-        $fmt = function ($v) { return rtrim(rtrim(number_format($v, 2, '.', ''), '0'), '.'); };
-        $txt = function ($s) { return htmlspecialchars($s, ENT_XML1 | ENT_QUOTES, 'UTF-8'); };
-        $cor = '#111827'; $cinza = '#6b7280';
+        $fmt = function ($v) {
+            return rtrim(rtrim(number_format($v, 2, '.', ''), '0'), '.');
+        };
+        $txt = function ($s) {
+            return htmlspecialchars($s, ENT_XML1 | ENT_QUOTES, 'UTF-8');
+        };
+        $cor = '#111827';
+        $cinza = '#6b7280';
 
         $svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' . $largura . '" height="' . $altura . '" viewBox="0 0 ' . $largura . ' ' . $altura . '">';
         $svg .= '<text x="' . ($esq - 12) . '" y="20" font-family="Helvetica" font-size="13" fill="' . $cinza . '" text-anchor="end">mmHg</text>';
@@ -1791,11 +2019,12 @@ class ProntuarioEletronico extends Controller
         return 'data:image/svg+xml;base64,' . base64_encode($svg);
     }
 
-    public function saveText(Request $request,Agendamento $ID ,$BLOCO = null){
+    public function saveText(Request $request, Agendamento $ID, $BLOCO = null)
+    {
 
         try {
 
-            if($BLOCO=='bloco-mapeamento-retina'){
+            if ($BLOCO == 'bloco-mapeamento-retina') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioMapeamentoRetina::updateOrCreate(
                     [
@@ -1823,10 +2052,9 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
-            if($BLOCO=='bloco-refracao-dinamica'){
+            if ($BLOCO == 'bloco-refracao-dinamica') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioRefracoes::updateOrCreate(
                     [
@@ -1848,7 +2076,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-refracao-estatica'){
+            if ($BLOCO == 'bloco-refracao-estatica') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioRefracoes::updateOrCreate(
                     [
@@ -1870,7 +2098,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-refracao-dinamica-sugestiva'){
+            if ($BLOCO == 'bloco-refracao-dinamica-sugestiva') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioRefracoes::updateOrCreate(
                     [
@@ -1896,7 +2124,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-refracao-estatica-sugestiva'){
+            if ($BLOCO == 'bloco-refracao-estatica-sugestiva') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioRefracoes::updateOrCreate(
                     [
@@ -1922,7 +2150,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-receita-oculos'){
+            if ($BLOCO == 'bloco-receita-oculos') {
                 $conteudo = json_decode($request->conteudo, true) ?? [];
                 $dados = [
                     'sn_dist_vertice' => !empty($conteudo['distVertice']),
@@ -1953,7 +2181,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-lentes-contato'){
+            if ($BLOCO == 'bloco-lentes-contato') {
                 $conteudo = json_decode($request->conteudo, true) ?? [];
                 $snGel = !empty($conteudo['gelatinosa']);
                 $snRig = !empty($conteudo['rigida']);
@@ -1983,7 +2211,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-atestados-declaracoes'){
+            if ($BLOCO == 'bloco-atestados-declaracoes') {
                 $c = json_decode($request->conteudo, true) ?? [];
                 $data = function ($v) {
                     if (!$v) return null;
@@ -2029,7 +2257,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-complemento-glaucoma'){
+            if ($BLOCO == 'bloco-complemento-glaucoma') {
                 $c = json_decode($request->conteudo, true) ?? [];
                 $texto = function ($v, $max) {
                     $v = trim((string) ($v ?? ''));
@@ -2039,8 +2267,13 @@ class ProntuarioEletronico extends Controller
                     return $v === true || $v === false ? $v : null;
                 };
                 $medicamentosValidos = [
-                    'Bimatoprost 0,03% 3ml', 'Brimonidina tartarato 2 mg/ml', 'Brinzolamida',
-                    'Cloridrato de dorzolamida 2%', 'Latanoprost 0,005% 2,5ml', 'Timolol 0,5%', 'Travaprost 0,004% 2,5ml',
+                    'Bimatoprost 0,03% 3ml',
+                    'Brimonidina tartarato 2 mg/ml',
+                    'Brinzolamida',
+                    'Cloridrato de dorzolamida 2%',
+                    'Latanoprost 0,005% 2,5ml',
+                    'Timolol 0,5%',
+                    'Travaprost 0,004% 2,5ml',
                 ];
                 $linhas = [];
                 foreach (array_slice((array) ($c['medicamentos'] ?? []), 0, 4) as $m) {
@@ -2071,7 +2304,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-curva-tensional'){
+            if ($BLOCO == 'bloco-curva-tensional') {
                 $conteudo = json_decode($request->conteudo, true);
 
                 $curva = ProntuarioCurvaTensional::updateOrCreate(
@@ -2087,7 +2320,7 @@ class ProntuarioEletronico extends Controller
                 );
                 ProntuarioCurvaTensionalHora::where('id_curva', $curva->id)
                     ->delete();
-                foreach($conteudo['medicoes'] as $medicao){
+                foreach ($conteudo['medicoes'] as $medicao) {
                     $horario = $medicao['horario'] ?? null;
 
                     ProntuarioCurvaTensionalHora::create(
@@ -2100,15 +2333,14 @@ class ProntuarioEletronico extends Controller
                         ]
                     );
                 }
-
             }
 
-            if($BLOCO=='bloco-pressao-intraocular'){
+            if ($BLOCO == 'bloco-pressao-intraocular') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioPressaoIntraocular::where('cd_agendamento', $ID->cd_agendamento)
                     ->where('cd_paciente', $ID->cd_paciente)
                     ->delete();
-                foreach($conteudo['medicoes'] as $medicao){
+                foreach ($conteudo['medicoes'] as $medicao) {
                     $horario = $medicao['horario'] ?? null;
                     if ($horario && !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $horario)) {
                         throw new Exception("Horário inválido: {$horario}");
@@ -2130,7 +2362,7 @@ class ProntuarioEletronico extends Controller
                 }
             }
 
-            if($BLOCO=='bloco-biomicroscopia'){
+            if ($BLOCO == 'bloco-biomicroscopia') {
                 $conteudo = json_decode($request->conteudo, true);
 
                 ProntuarioBiomicroscopia::updateOrCreate(
@@ -2164,10 +2396,9 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
-            if($BLOCO=='bloco-gonioscopia'){
+            if ($BLOCO == 'bloco-gonioscopia') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2183,7 +2414,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-reflexos'){
+            if ($BLOCO == 'bloco-reflexos') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioReflexos::updateOrCreate(
                     [
@@ -2200,10 +2431,9 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
-            if($BLOCO=='bloco-motilidade-ocular-extrinseca'){
+            if ($BLOCO == 'bloco-motilidade-ocular-extrinseca') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2219,7 +2449,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-esquiascopia'){
+            if ($BLOCO == 'bloco-esquiascopia') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2235,7 +2465,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-avsc'){
+            if ($BLOCO == 'bloco-avsc') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2252,7 +2482,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-avcc'){
+            if ($BLOCO == 'bloco-avcc') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2269,7 +2499,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-tonometria'){
+            if ($BLOCO == 'bloco-tonometria') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioTonometria::updateOrCreate(
                     [
@@ -2286,7 +2516,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-informacoes-adicionais'){
+            if ($BLOCO == 'bloco-informacoes-adicionais') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioDescricao::updateOrCreate(
                     [
@@ -2301,7 +2531,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-campo-confrontacao'){
+            if ($BLOCO == 'bloco-campo-confrontacao') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioDescricao::updateOrCreate(
                     [
@@ -2316,7 +2546,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-teste-sensibilidade-mimica-facial'){
+            if ($BLOCO == 'bloco-teste-sensibilidade-mimica-facial') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioDescricao::updateOrCreate(
                     [
@@ -2332,7 +2562,7 @@ class ProntuarioEletronico extends Controller
             }
 
 
-            if($BLOCO=='bloco-cover-test'){
+            if ($BLOCO == 'bloco-cover-test') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioDescricao::updateOrCreate(
                     [
@@ -2347,7 +2577,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-solicitacao-exames'){
+            if ($BLOCO == 'bloco-solicitacao-exames') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioDescricao::updateOrCreate(
                     [
@@ -2362,13 +2592,13 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-biometria'){
+            if ($BLOCO == 'bloco-biometria') {
                 $conteudo = json_decode($request->conteudo, true);
 
                 ProntuarioBiometria::where('cd_agendamento', $ID->cd_agendamento)
                     ->where('cd_paciente', $ID->cd_paciente)
                     ->delete();
-                foreach($conteudo['medidas'] ?? [] as $medida){
+                foreach ($conteudo['medidas'] ?? [] as $medida) {
                     ProntuarioBiometria::create(
                         [
                             'cd_agendamento' => $ID->cd_agendamento,
@@ -2382,7 +2612,7 @@ class ProntuarioEletronico extends Controller
                 }
             }
 
-            if($BLOCO=='bloco-retinografia'){
+            if ($BLOCO == 'bloco-retinografia') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2399,7 +2629,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-paquimetria'){
+            if ($BLOCO == 'bloco-paquimetria') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2417,7 +2647,7 @@ class ProntuarioEletronico extends Controller
             }
 
 
-            if($BLOCO=='bloco-campo-visual'){
+            if ($BLOCO == 'bloco-campo-visual') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioCampoVisual::updateOrCreate(
                     [
@@ -2439,7 +2669,7 @@ class ProntuarioEletronico extends Controller
             }
 
 
-            if($BLOCO=='bloco-oct-macula'){
+            if ($BLOCO == 'bloco-oct-macula') {
                 $conteudo = json_decode($request->conteudo, true);
 
                 ProntuarioOctMacula::updateOrCreate(
@@ -2455,10 +2685,9 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
-            if($BLOCO=='bloco-oct-nervo-optico'){
+            if ($BLOCO == 'bloco-oct-nervo-optico') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2475,7 +2704,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-oct-segmento-anterior'){
+            if ($BLOCO == 'bloco-oct-segmento-anterior') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2492,7 +2721,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-oct-a'){
+            if ($BLOCO == 'bloco-oct-a') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2510,7 +2739,7 @@ class ProntuarioEletronico extends Controller
             }
 
 
-            if($BLOCO=='bloco-topografia'){
+            if ($BLOCO == 'bloco-topografia') {
                 $conteudo = json_decode($request->conteudo, true);
                 $od = $conteudo['od'] ?? [];
                 $oe = $conteudo['oe'] ?? [];
@@ -2565,10 +2794,9 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
-            if($BLOCO=='bloco-tomografia-corneana_pentacam'){
+            if ($BLOCO == 'bloco-tomografia-corneana_pentacam') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
                     [
@@ -2585,7 +2813,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-tomografia-corneana_galilei'){
+            if ($BLOCO == 'bloco-tomografia-corneana_galilei') {
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioTomogCornGalilei::updateOrCreate(
                     [
@@ -2614,10 +2842,9 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
-            if($BLOCO=='bloco-microscopia-especular-corneana'){
+            if ($BLOCO == 'bloco-microscopia-especular-corneana') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2635,7 +2862,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-indocianinografia-icg'){
+            if ($BLOCO == 'bloco-indocianinografia-icg') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2653,7 +2880,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-angiofluoresceinografia-afg'){
+            if ($BLOCO == 'bloco-angiofluoresceinografia-afg') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2671,7 +2898,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-usg-ocular'){
+            if ($BLOCO == 'bloco-usg-ocular') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2689,7 +2916,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-eletrorretinograma-erg-campo-total'){
+            if ($BLOCO == 'bloco-eletrorretinograma-erg-campo-total') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2707,7 +2934,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-eletrorretinograma-erg-multifocal'){
+            if ($BLOCO == 'bloco-eletrorretinograma-erg-multifocal') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2725,7 +2952,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-potencial-visual-evocado-pve'){
+            if ($BLOCO == 'bloco-potencial-visual-evocado-pve') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2743,7 +2970,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-pve-de-varredura'){
+            if ($BLOCO == 'bloco-pve-de-varredura') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2761,7 +2988,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-potencial-acuidade-macular'){
+            if ($BLOCO == 'bloco-potencial-acuidade-macular') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 ProntuarioOlhos::updateOrCreate(
@@ -2779,7 +3006,7 @@ class ProntuarioEletronico extends Controller
                 );
             }
 
-            if($BLOCO=='bloco-ceratometria'){
+            if ($BLOCO == 'bloco-ceratometria') {
 
                 $conteudo = json_decode($request->conteudo, true);
                 $od = $conteudo['od'] ?? [];
@@ -2810,25 +3037,24 @@ class ProntuarioEletronico extends Controller
                         'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]
                 );
-
             }
 
 
             $conteudo = $request->input('conteudo');
 
-            if($BLOCO=='bloco-historia-doenca-atual'){
-                if(!$conteudo) return false;
+            if ($BLOCO == 'bloco-historia-doenca-atual') {
+                if (!$conteudo) return false;
                 $retorno = $ID->update([
                     'hist_oft' => $conteudo
                 ]);
             }
-            if($BLOCO=="bloco-anamnese"){
-                if(!$conteudo) return false;
+            if ($BLOCO == "bloco-anamnese") {
+                if (!$conteudo) return false;
                 $retorno = $ID->update([
                     'anamnese' => $conteudo
                 ]);
             }
-            if($BLOCO=='bloco-retorno'){
+            if ($BLOCO == 'bloco-retorno') {
                 // conteudo = data no formato Y-m-d (vazio limpa o retorno)
                 $data = null;
                 if ($conteudo) {
@@ -2847,7 +3073,7 @@ class ProntuarioEletronico extends Controller
                     ]
                 );
             }
-            if($BLOCO=='bloco-mais-informacoes'){
+            if ($BLOCO == 'bloco-mais-informacoes') {
                 // Aceita vazio para permitir apagar o texto
                 $retorno = ProntuarioMaisInformacoes::updateOrCreate(
                     ['cd_agendamento' => $ID->cd_agendamento],
@@ -2866,7 +3092,6 @@ class ProntuarioEletronico extends Controller
                 'conteudo' => $conteudo ?? null,
                 'retorno' => $retorno ?? null
             ]);
-
         } catch (Exception $e) {
             return response()->json([
                 'message' => $e->getMessage()
@@ -2911,8 +3136,12 @@ class ProntuarioEletronico extends Controller
         $exclusoes = [
             // Anamnese oftalmológica
             'bloco-triagem-enfermagem' => function () {}, // o bloco não salva dados
-            'bloco-historia-doenca-atual' => function () use ($agendamento) { $agendamento->update(['hist_oft' => null]); },
-            'bloco-anamnese' => function () use ($agendamento) { $agendamento->update(['anamnese' => null]); },
+            'bloco-historia-doenca-atual' => function () use ($agendamento) {
+                $agendamento->update(['hist_oft' => null]);
+            },
+            'bloco-anamnese' => function () use ($agendamento) {
+                $agendamento->update(['anamnese' => null]);
+            },
             'bloco-antecedentes-oftalmologicos' => $doAtendimento(ProntuarioAntecedentes::class),
             'bloco-cirurgias-oftalmologicas-anteriores' => $doAtendimento(ProntuarioCirurgiasAnteriores::class),
             'bloco-habitos-de-vida' => $doAtendimento(ProntuarioHabitos::class),
@@ -3017,36 +3246,37 @@ class ProntuarioEletronico extends Controller
         return response()->json(['message' => 'Formulário excluído.']);
     }
 
-    public function saveItem(Request $request, $ID = null){
+    public function saveItem(Request $request, $ID = null)
+    {
 
         try {
 
             $descricao = $request->input('descricao');
-            if(!$descricao) {
-                return response()->json([  'message' => 'Descricao não fornecido'  ], 400);
+            if (!$descricao) {
+                return response()->json(['message' => 'Descricao não fornecido'], 400);
             };
 
             DB::beginTransaction();
 
-            if($ID=='antecedente'){
+            if ($ID == 'antecedente') {
                 $retorno = AntecedentesOftalmologicos::firstOrCreate([
                     'descricao' => $descricao
                 ]);
             }
 
-            if($ID=='cirurgia'){
+            if ($ID == 'cirurgia') {
                 $retorno = ProntuarioCirurgias::firstOrCreate([
                     'descricao' => $descricao
                 ]);
             }
 
-            if($ID=='alergia'){
+            if ($ID == 'alergia') {
                 $retorno = Alergias::firstOrCreate([
                     'descricao' => $descricao
                 ]);
             }
 
-            if($ID=='anestesia'){
+            if ($ID == 'anestesia') {
                 $retorno = Anestesias::firstOrCreate([
                     'nm_anestesia' => $descricao
                 ], [
@@ -3054,7 +3284,7 @@ class ProntuarioEletronico extends Controller
                 ]);
             }
 
-            if($ID=='produto'){
+            if ($ID == 'produto') {
                 $novoId = (string) Str::uuid();
                 $retorno = ProdutoOlho::firstOrCreate([
                     'nm_produto' => $descricao
@@ -3064,7 +3294,7 @@ class ProntuarioEletronico extends Controller
                 ]);
             }
 
-            if($ID=='especialista'){
+            if ($ID == 'especialista') {
                 $retorno = Especialista::firstOrCreate([
                     'nome' => $descricao
                 ], [
@@ -3076,7 +3306,6 @@ class ProntuarioEletronico extends Controller
             DB::commit();
 
             return response()->json($retorno ?? null);
-
         } catch (Exception $e) {
             DB::rollBack();
             return response()->json([
@@ -3085,528 +3314,657 @@ class ProntuarioEletronico extends Controller
         }
     }
 
-    public function saveAntecedente(Request $request, Agendamento $agendamento){
+    public function saveAntecedente(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_antecedente' => 'required',
-                'antecedente' => 'required',
-                'situacao' => "nullable|string"
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_antecedente' => 'required',
+            'antecedente' => 'required',
+            'situacao' => "nullable|string"
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioAntecedentes::create([
-                'id_antecedente' => $request->input('id_antecedente'),
-                'antecedente' => $request->input('antecedente'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-                'situacao' => $request->input('situacao') ?? null
-            ]);
+        ProntuarioAntecedentes::create([
+            'id_antecedente' => $request->input('id_antecedente'),
+            'antecedente' => $request->input('antecedente'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+            'situacao' => $request->input('situacao') ?? null
+        ]);
 
-            $retorno = ProntuarioAntecedentes::where('cd_paciente', $agendamento->cd_paciente)
+        $retorno = ProntuarioAntecedentes::where('cd_paciente', $agendamento->cd_paciente)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteAntecedente(Request $request, Agendamento $agendamento, $ID){
+    public function deleteAntecedente(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioAntecedentes::where('cd_antec_oft', $ID)
-                ->where('cd_paciente', $agendamento->cd_paciente)
-                ->delete();
+        ProntuarioAntecedentes::where('cd_antec_oft', $ID)
+            ->where('cd_paciente', $agendamento->cd_paciente)
+            ->delete();
 
-            $retorno = ProntuarioAntecedentes::where('cd_paciente', $agendamento->cd_paciente)
-                ->get();
+        $retorno = ProntuarioAntecedentes::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveCirurgiaAnterior(Request $request, Agendamento $agendamento){
+    public function saveCirurgiaAnterior(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_cirurgia' => 'required',
-                'cirurgia' => 'required',
-                'lateralidade' => "nullable|string",
-                'data' => "nullable|date"
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_cirurgia' => 'required',
+            'cirurgia' => 'required',
+            'lateralidade' => "nullable|string",
+            'data' => "nullable|date"
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioCirurgiasAnteriores::create([
+        ProntuarioCirurgiasAnteriores::create([
+            'id_cirurgia' => $request->input('id_cirurgia'),
+            'cirurgia' => $request->input('cirurgia'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'lateralidade' => $request->input('lateralidade') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+            'data' => $request->input('data') ?? null
+        ]);
+
+        $retorno = ProntuarioCirurgiasAnteriores::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteCirurgiaAnterior(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioCirurgiasAnteriores::where('cd_cirg_ant_oft', $ID)
+            ->where('cd_paciente', $agendamento->cd_paciente)
+            ->delete();
+
+        $retorno = ProntuarioCirurgiasAnteriores::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function saveDadosCirurgia(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'id_cirurgia' => 'required',
+            'cirurgia' => 'required',
+            'lateralidade' => "nullable|string",
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioDadosCirurgia::create([
+            'id_cirurgia' => $request->input('id_cirurgia'),
+            'cirurgia' => $request->input('cirurgia'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'lateralidade' => $request->input('lateralidade') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioDadosCirurgia::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updateDadosCirurgia(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'id_cirurgia' => 'required',
+            'cirurgia' => 'required',
+            'lateralidade' => "nullable|string",
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioDadosCirurgia::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'id_cirurgia' => $request->input('id_cirurgia'),
                 'cirurgia' => $request->input('cirurgia'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
                 'lateralidade' => $request->input('lateralidade') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-                'data' => $request->input('data') ?? null
             ]);
 
-            $retorno = ProntuarioCirurgiasAnteriores::where('cd_paciente', $agendamento->cd_paciente)
+        $retorno = ProntuarioDadosCirurgia::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteCirurgiaAnterior(Request $request, Agendamento $agendamento, $ID){
+    public function deleteDadosCirurgia(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioCirurgiasAnteriores::where('cd_cirg_ant_oft', $ID)
-                ->where('cd_paciente', $agendamento->cd_paciente)
-                ->delete();
+        ProntuarioDadosCirurgia::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            $retorno = ProntuarioCirurgiasAnteriores::where('cd_paciente', $agendamento->cd_paciente)
-                ->get();
+        $retorno = ProntuarioDadosCirurgia::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveDadosCirurgia(Request $request, Agendamento $agendamento){
+    public function saveSolicitacaoCirurgia(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_cirurgia' => 'required',
-                'cirurgia' => 'required',
-                'lateralidade' => "nullable|string",
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_cirurgia' => 'required',
+            'cirurgia' => 'required',
+            'lateralidade' => "nullable|string",
+            'comentario' => "nullable|string",
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioDadosCirurgia::create([
+        ProntuarioSolicitacaoCirurgias::create([
+            'id_cirurgia' => $request->input('id_cirurgia'),
+            'cirurgia' => $request->input('cirurgia'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'lateralidade' => $request->input('lateralidade') ?? null,
+            'comentario' => $request->input('comentario') ?? null,
+            'pagina' => $request->input('pagina') ?? 1,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updateSolicitacaoCirurgia(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'id_cirurgia' => 'required',
+            'cirurgia' => 'required',
+            'lateralidade' => "nullable|string",
+            'comentario' => "nullable|string",
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioSolicitacaoCirurgias::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'id_cirurgia' => $request->input('id_cirurgia'),
                 'cirurgia' => $request->input('cirurgia'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'lateralidade' => $request->input('lateralidade') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioDadosCirurgia::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function updateDadosCirurgia(Request $request, Agendamento $agendamento, $ID){
-
-            $validator = Validator::make($request->all(), [
-                'id_cirurgia' => 'required',
-                'cirurgia' => 'required',
-                'lateralidade' => "nullable|string",
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioDadosCirurgia::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'id_cirurgia' => $request->input('id_cirurgia'),
-                    'cirurgia' => $request->input('cirurgia'),
-                    'lateralidade' => $request->input('lateralidade') ?? null,
-                ]);
-
-            $retorno = ProntuarioDadosCirurgia::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deleteDadosCirurgia(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioDadosCirurgia::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioDadosCirurgia::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveSolicitacaoCirurgia(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'id_cirurgia' => 'required',
-                'cirurgia' => 'required',
-                'lateralidade' => "nullable|string",
-                'comentario' => "nullable|string",
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioSolicitacaoCirurgias::create([
-                'id_cirurgia' => $request->input('id_cirurgia'),
-                'cirurgia' => $request->input('cirurgia'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
                 'lateralidade' => $request->input('lateralidade') ?? null,
                 'comentario' => $request->input('comentario') ?? null,
-                'pagina' => $request->input('pagina') ?? 1,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
 
-            $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
             ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updateSolicitacaoCirurgia(Request $request, Agendamento $agendamento, $ID){
+    public function updatePaginaSolicitacaoCirurgia(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_cirurgia' => 'required',
-                'cirurgia' => 'required',
-                'lateralidade' => "nullable|string",
-                'comentario' => "nullable|string",
+        $validator = Validator::make($request->all(), [
+            'pagina' => 'required|integer|min:1',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioSolicitacaoCirurgias::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
+                'pagina' => $request->input('pagina'),
             ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioSolicitacaoCirurgias::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'id_cirurgia' => $request->input('id_cirurgia'),
-                    'cirurgia' => $request->input('cirurgia'),
-                    'lateralidade' => $request->input('lateralidade') ?? null,
-                    'comentario' => $request->input('comentario') ?? null,
-                ]);
-
-            $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
             ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updatePaginaSolicitacaoCirurgia(Request $request, Agendamento $agendamento, $ID){
+    public function deleteSolicitacaoCirurgia(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'pagina' => 'required|integer|min:1',
-            ]);
+        ProntuarioSolicitacaoCirurgias::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioSolicitacaoCirurgias::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'pagina' => $request->input('pagina'),
-                ]);
-
-            $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
             ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteSolicitacaoCirurgia(Request $request, Agendamento $agendamento, $ID){
+    public function saveEncaminhamento(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioSolicitacaoCirurgias::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        $validator = Validator::make($request->all(), [
+            'id_especialista' => 'required',
+            'especialista' => 'required',
+            'data' => "nullable|date",
+            'comentario' => "nullable|string",
+        ]);
 
-            $retorno = ProntuarioSolicitacaoCirurgias::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
+        ProntuarioEncaminhamento::create([
+            'id_especialista' => $request->input('id_especialista'),
+            'especialista' => $request->input('especialista'),
+            'data' => $request->input('data') ?? null,
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'comentario' => $request->input('comentario') ?? null,
+            'pagina' => $request->input('pagina') ?? 1,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveEncaminhamento(Request $request, Agendamento $agendamento){
+    public function updateEncaminhamento(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_especialista' => 'required',
-                'especialista' => 'required',
-                'data' => "nullable|date",
-                'comentario' => "nullable|string",
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_especialista' => 'required',
+            'especialista' => 'required',
+            'data' => "nullable|date",
+            'comentario' => "nullable|string",
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioEncaminhamento::create([
+        ProntuarioEncaminhamento::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'id_especialista' => $request->input('id_especialista'),
                 'especialista' => $request->input('especialista'),
                 'data' => $request->input('data') ?? null,
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
                 'comentario' => $request->input('comentario') ?? null,
-                'pagina' => $request->input('pagina') ?? 1,
+            ]);
+
+        $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updatePaginaEncaminhamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'pagina' => 'required|integer|min:1',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioEncaminhamento::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
+                'pagina' => $request->input('pagina'),
+            ]);
+
+        $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteEncaminhamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioEncaminhamento::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
+
+        $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function buscarMedicamento(Request $request)
+    {
+
+        $termo = trim($request->input('termo', ''));
+        if (mb_strlen($termo) < 3) {
+            return response()->json(['grupos' => []]);
+        }
+
+        $like = '%' . $termo . '%';
+        $rows = MedicamentoBase::where('ativo', 1)
+            ->where(function ($q) use ($like) {
+                $q->where('substancia', 'like', $like)
+                    ->orWhere('titulo', 'like', $like)
+                    ->orWhere('produto', 'like', $like)
+                    ->orWhere('apresentacao', 'like', $like);
+            })
+            ->orderBy('substancia')
+            ->limit(300)
+            ->get();
+
+        $grupos = [];
+        foreach ($rows as $row) {
+            $chave = $row->substancia ?: $row->titulo;
+            if (!isset($grupos[$chave])) {
+                $grupos[$chave] = [
+                    'substancia' => $row->substancia,
+                    'classe_terapeutica' => $row->classe_terapeutica,
+                    'itens' => [],
+                ];
+            }
+            if (count($grupos[$chave]['itens']) < 10) {
+                $grupos[$chave]['itens'][] = [
+                    'id' => $row->id,
+                    'produto' => $row->produto,
+                    'laboratorio' => $row->laboratorio,
+                    'tipo_produto' => $row->tipo_produto,
+                    'apresentacao' => $row->apresentacao,
+                    'embalagem' => $row->embalagem,
+                    'forma' => $row->forma,
+                    'titulo' => $row->titulo,
+                    'oftalmologico' => $row->oftalmologico,
+                    'via_ocular' => $row->via_ocular,
+                ];
+            }
+        }
+
+        $grupos = array_slice(array_values($grupos), 0, 12);
+        foreach ($grupos as &$grupo) {
+            $grupo['total_apresentacoes'] = count($grupo['itens']);
+        }
+        unset($grupo);
+
+        return response()->json(['grupos' => $grupos]);
+    }
+
+    public function savePrescricao(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'titulo' => 'required|string',
+            'id_medicamento' => 'nullable|integer',
+            'olho' => 'nullable|string',
+            'via' => 'nullable|string',
+            'dose' => 'nullable|string',
+            'frequencia' => 'nullable|string',
+            'duracao' => 'nullable|string',
+            'quantidade' => 'nullable|string',
+            'orientacao_paciente' => 'nullable|string',
+            'antimicrobiano' => 'nullable|boolean',
+            'controle_especial' => 'nullable|boolean',
+            'informar_olho' => 'nullable|boolean',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioPrescricao::create([
+            'id_medicamento' => $request->input('id_medicamento') ?? null,
+            'titulo' => $request->input('titulo'),
+            'produto' => $request->input('produto') ?? null,
+            'laboratorio' => $request->input('laboratorio') ?? null,
+            'apresentacao' => $request->input('apresentacao') ?? null,
+            'forma' => $request->input('forma') ?? null,
+            'oftalmologico' => $request->input('oftalmologico') ?? 0,
+            'antimicrobiano' => $request->boolean('antimicrobiano'),
+            'controle_especial' => $request->boolean('controle_especial'),
+            'olho' => $request->input('olho') ?? null,
+            'informar_olho' => $request->boolean('informar_olho'),
+            'via' => $request->input('via') ?? null,
+            'dose' => $request->input('dose') ?? null,
+            'frequencia' => $request->input('frequencia') ?? null,
+            'duracao' => $request->input('duracao') ?? null,
+            'quantidade' => $request->input('quantidade') ?? null,
+            'orientacao_paciente' => $request->input('orientacao_paciente') ?? null,
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updatePrescricao(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'titulo' => 'nullable|string',
+            'olho' => 'nullable|string',
+            'via' => 'nullable|string',
+            'dose' => 'nullable|string',
+            'frequencia' => 'nullable|string',
+            'duracao' => 'nullable|string',
+            'quantidade' => 'nullable|string',
+            'orientacao_paciente' => 'nullable|string',
+            'antimicrobiano' => 'nullable|boolean',
+            'controle_especial' => 'nullable|boolean',
+            'informar_olho' => 'nullable|boolean',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        $dados = [
+            'olho' => $request->input('olho') ?? null,
+            'informar_olho' => $request->boolean('informar_olho'),
+            'via' => $request->input('via') ?? null,
+            'dose' => $request->input('dose') ?? null,
+            'frequencia' => $request->input('frequencia') ?? null,
+            'duracao' => $request->input('duracao') ?? null,
+            'quantidade' => $request->input('quantidade') ?? null,
+            'orientacao_paciente' => $request->input('orientacao_paciente') ?? null,
+            'antimicrobiano' => $request->boolean('antimicrobiano'),
+            'controle_especial' => $request->boolean('controle_especial'),
+        ];
+
+        if ($request->filled('titulo')) {
+            $dados['titulo'] = $request->input('titulo');
+        }
+
+        ProntuarioPrescricao::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update($dados);
+
+        $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function saveProtocoloPrescricao(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'nome' => 'required|string|max:255',
+            'privacidade' => 'required|in:privado,clinica',
+        ], [
+            'nome.required' => 'Informe o nome do protocolo.',
+            'privacidade.required' => 'Selecione a privacidade do protocolo.',
+            'privacidade.in' => 'Privacidade inválida.',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        $prescricoes = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        if ($prescricoes->isEmpty()) {
+            return response()->json(['message' => 'Nenhum medicamento prescrito para salvar no protocolo.', 'notice' => true], 400);
+        }
+
+        $protocolo = DB::transaction(function () use ($request, $prescricoes) {
+            $protocolo = ProntuarioProtocoloPrescricao::create([
+                'nome' => trim($request->input('nome')),
+                'privacidade' => $request->input('privacidade'),
                 'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
 
-            $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->orderBy('id')
-            ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function updateEncaminhamento(Request $request, Agendamento $agendamento, $ID){
-
-            $validator = Validator::make($request->all(), [
-                'id_especialista' => 'required',
-                'especialista' => 'required',
-                'data' => "nullable|date",
-                'comentario' => "nullable|string",
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioEncaminhamento::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'id_especialista' => $request->input('id_especialista'),
-                    'especialista' => $request->input('especialista'),
-                    'data' => $request->input('data') ?? null,
-                    'comentario' => $request->input('comentario') ?? null,
+            foreach ($prescricoes as $ordem => $item) {
+                $protocolo->itens()->create([
+                    'id_medicamento' => $item->id_medicamento,
+                    'titulo' => $item->titulo,
+                    'produto' => $item->produto,
+                    'laboratorio' => $item->laboratorio,
+                    'apresentacao' => $item->apresentacao,
+                    'forma' => $item->forma,
+                    'oftalmologico' => $item->oftalmologico,
+                    'antimicrobiano' => $item->antimicrobiano,
+                    'controle_especial' => $item->controle_especial,
+                    'olho' => $item->olho,
+                    'informar_olho' => $item->informar_olho,
+                    'via' => $item->via,
+                    'dose' => $item->dose,
+                    'frequencia' => $item->frequencia,
+                    'duracao' => $item->duracao,
+                    'quantidade' => $item->quantidade,
+                    'orientacao_paciente' => $item->orientacao_paciente,
+                    'ordem' => $ordem,
                 ]);
+            }
 
-            $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->orderBy('id')
+            return $protocolo;
+        });
+
+        return response()->json(['retorno' => $protocolo->load('itens')]);
+    }
+
+    /**
+     * Protocolos visíveis ao usuário logado: os privados dele + os compartilhados com a clínica.
+     */
+    private function queryProtocolosPrescricaoVisiveis()
+    {
+        $cdUsuario = auth()->user()->cd_usuario ?? null;
+
+        return ProntuarioProtocoloPrescricao::query()
+            ->where(function ($q) use ($cdUsuario) {
+                $q->where('privacidade', 'clinica')
+                    ->orWhere(function ($q2) use ($cdUsuario) {
+                        $q2->where('privacidade', 'privado')->where('cd_usuario', $cdUsuario);
+                    });
+            });
+    }
+
+    public function listProtocolosPrescricao(Request $request)
+    {
+
+        $busca = trim((string) $request->input('busca', ''));
+        $offset = max(0, (int) $request->input('offset', 0));
+        $limite = 20;
+
+        $query = $this->queryProtocolosPrescricaoVisiveis();
+
+        if ($busca !== '') {
+            $query->where(function ($q) use ($busca) {
+                $q->where('nome', 'like', '%' . $busca . '%')
+                    ->orWhereHas('itens', function ($qi) use ($busca) {
+                        $qi->where('titulo', 'like', '%' . $busca . '%');
+                    });
+            });
+        }
+
+        $total = (clone $query)->count();
+
+        $protocolos = $query
+            ->with(['itens', 'usuario:cd_usuario,nm_usuario'])
+            ->orderBy('nome')
+            ->skip($offset)
+            ->take($limite)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json([
+            'retorno' => $protocolos,
+            'total' => $total,
+            'restantes' => max(0, $total - $offset - $protocolos->count()),
+        ]);
     }
 
-    public function updatePaginaEncaminhamento(Request $request, Agendamento $agendamento, $ID){
+    public function aplicarProtocolosPrescricao(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'pagina' => 'required|integer|min:1',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'protocolos' => 'required|array|min:1',
+            'protocolos.*' => 'integer',
+        ], [
+            'protocolos.required' => 'Selecione ao menos um protocolo.',
+            'protocolos.min' => 'Selecione ao menos um protocolo.',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioEncaminhamento::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'pagina' => $request->input('pagina'),
-                ]);
+        $ids = $request->input('protocolos');
 
-            $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->orderBy('id')
-            ->get();
+        $protocolos = $this->queryProtocolosPrescricaoVisiveis()
+            ->whereIn('id', $ids)
+            ->with('itens')
+            ->get()
+            ->sortBy(function ($p) use ($ids) {
+                return array_search($p->id, $ids);
+            });
 
-            return response()->json(['retorno' => $retorno]);
-    }
+        if ($protocolos->isEmpty()) {
+            return response()->json(['message' => 'Protocolo não encontrado.', 'notice' => true], 400);
+        }
 
-    public function deleteEncaminhamento(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioEncaminhamento::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioEncaminhamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function buscarMedicamento(Request $request){
-
-            $termo = trim($request->input('termo', ''));
-            if (mb_strlen($termo) < 3) {
-                return response()->json(['grupos' => []]);
-            }
-
-            $like = '%' . $termo . '%';
-            $rows = MedicamentoBase::where('ativo', 1)
-                ->where(function($q) use ($like) {
-                    $q->where('substancia', 'like', $like)
-                        ->orWhere('titulo', 'like', $like)
-                        ->orWhere('produto', 'like', $like)
-                        ->orWhere('apresentacao', 'like', $like);
-                })
-                ->orderBy('substancia')
-                ->limit(300)
-                ->get();
-
-            $grupos = [];
-            foreach ($rows as $row) {
-                $chave = $row->substancia ?: $row->titulo;
-                if (!isset($grupos[$chave])) {
-                    $grupos[$chave] = [
-                        'substancia' => $row->substancia,
-                        'classe_terapeutica' => $row->classe_terapeutica,
-                        'itens' => [],
-                    ];
-                }
-                if (count($grupos[$chave]['itens']) < 10) {
-                    $grupos[$chave]['itens'][] = [
-                        'id' => $row->id,
-                        'produto' => $row->produto,
-                        'laboratorio' => $row->laboratorio,
-                        'tipo_produto' => $row->tipo_produto,
-                        'apresentacao' => $row->apresentacao,
-                        'embalagem' => $row->embalagem,
-                        'forma' => $row->forma,
-                        'titulo' => $row->titulo,
-                        'oftalmologico' => $row->oftalmologico,
-                        'via_ocular' => $row->via_ocular,
-                    ];
-                }
-            }
-
-            $grupos = array_slice(array_values($grupos), 0, 12);
-            foreach ($grupos as &$grupo) {
-                $grupo['total_apresentacoes'] = count($grupo['itens']);
-            }
-            unset($grupo);
-
-            return response()->json(['grupos' => $grupos]);
-    }
-
-    public function savePrescricao(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'titulo' => 'required|string',
-                'id_medicamento' => 'nullable|integer',
-                'olho' => 'nullable|string',
-                'via' => 'nullable|string',
-                'dose' => 'nullable|string',
-                'frequencia' => 'nullable|string',
-                'duracao' => 'nullable|string',
-                'quantidade' => 'nullable|string',
-                'orientacao_paciente' => 'nullable|string',
-                'antimicrobiano' => 'nullable|boolean',
-                'controle_especial' => 'nullable|boolean',
-                'informar_olho' => 'nullable|boolean',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioPrescricao::create([
-                'id_medicamento' => $request->input('id_medicamento') ?? null,
-                'titulo' => $request->input('titulo'),
-                'produto' => $request->input('produto') ?? null,
-                'laboratorio' => $request->input('laboratorio') ?? null,
-                'apresentacao' => $request->input('apresentacao') ?? null,
-                'forma' => $request->input('forma') ?? null,
-                'oftalmologico' => $request->input('oftalmologico') ?? 0,
-                'antimicrobiano' => $request->boolean('antimicrobiano'),
-                'controle_especial' => $request->boolean('controle_especial'),
-                'olho' => $request->input('olho') ?? null,
-                'informar_olho' => $request->boolean('informar_olho'),
-                'via' => $request->input('via') ?? null,
-                'dose' => $request->input('dose') ?? null,
-                'frequencia' => $request->input('frequencia') ?? null,
-                'duracao' => $request->input('duracao') ?? null,
-                'quantidade' => $request->input('quantidade') ?? null,
-                'orientacao_paciente' => $request->input('orientacao_paciente') ?? null,
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->orderBy('id')
-            ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function updatePrescricao(Request $request, Agendamento $agendamento, $ID){
-
-            $validator = Validator::make($request->all(), [
-                'titulo' => 'nullable|string',
-                'olho' => 'nullable|string',
-                'via' => 'nullable|string',
-                'dose' => 'nullable|string',
-                'frequencia' => 'nullable|string',
-                'duracao' => 'nullable|string',
-                'quantidade' => 'nullable|string',
-                'orientacao_paciente' => 'nullable|string',
-                'antimicrobiano' => 'nullable|boolean',
-                'controle_especial' => 'nullable|boolean',
-                'informar_olho' => 'nullable|boolean',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $dados = [
-                'olho' => $request->input('olho') ?? null,
-                'informar_olho' => $request->boolean('informar_olho'),
-                'via' => $request->input('via') ?? null,
-                'dose' => $request->input('dose') ?? null,
-                'frequencia' => $request->input('frequencia') ?? null,
-                'duracao' => $request->input('duracao') ?? null,
-                'quantidade' => $request->input('quantidade') ?? null,
-                'orientacao_paciente' => $request->input('orientacao_paciente') ?? null,
-                'antimicrobiano' => $request->boolean('antimicrobiano'),
-                'controle_especial' => $request->boolean('controle_especial'),
-            ];
-
-            if ($request->filled('titulo')) {
-                $dados['titulo'] = $request->input('titulo');
-            }
-
-            ProntuarioPrescricao::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update($dados);
-
-            $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->orderBy('id')
-            ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveProtocoloPrescricao(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'nome' => 'required|string|max:255',
-                'privacidade' => 'required|in:privado,clinica',
-            ], [
-                'nome.required' => 'Informe o nome do protocolo.',
-                'privacidade.required' => 'Selecione a privacidade do protocolo.',
-                'privacidade.in' => 'Privacidade inválida.',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $prescricoes = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
-            ->orderBy('id')
-            ->get();
-
-            if ($prescricoes->isEmpty()) {
-                return response()->json(['message' => 'Nenhum medicamento prescrito para salvar no protocolo.','notice' =>true], 400);
-            }
-
-            $protocolo = DB::transaction(function () use ($request, $prescricoes) {
-                $protocolo = ProntuarioProtocoloPrescricao::create([
-                    'nome' => trim($request->input('nome')),
-                    'privacidade' => $request->input('privacidade'),
-                    'cd_usuario' => auth()->user()->cd_usuario ?? null,
-                ]);
-
-                foreach ($prescricoes as $ordem => $item) {
-                    $protocolo->itens()->create([
+        DB::transaction(function () use ($protocolos, $agendamento) {
+            foreach ($protocolos as $protocolo) {
+                foreach ($protocolo->itens as $item) {
+                    ProntuarioPrescricao::create([
                         'id_medicamento' => $item->id_medicamento,
                         'titulo' => $item->titulo,
                         'produto' => $item->produto,
@@ -3624,197 +3982,94 @@ class ProntuarioEletronico extends Controller
                         'duracao' => $item->duracao,
                         'quantidade' => $item->quantidade,
                         'orientacao_paciente' => $item->orientacao_paciente,
-                        'ordem' => $ordem,
+                        'cd_agendamento' => $agendamento->cd_agendamento,
+                        'cd_paciente' => $agendamento->cd_paciente,
+                        'cd_usuario' => auth()->user()->cd_usuario ?? null,
                     ]);
                 }
-
-                return $protocolo;
-            });
-
-            return response()->json(['retorno' => $protocolo->load('itens')]);
-    }
-
-    /**
-     * Protocolos visíveis ao usuário logado: os privados dele + os compartilhados com a clínica.
-     */
-    private function queryProtocolosPrescricaoVisiveis()
-    {
-        $cdUsuario = auth()->user()->cd_usuario ?? null;
-
-        return ProntuarioProtocoloPrescricao::query()
-            ->where(function ($q) use ($cdUsuario) {
-                $q->where('privacidade', 'clinica')
-                  ->orWhere(function ($q2) use ($cdUsuario) {
-                      $q2->where('privacidade', 'privado')->where('cd_usuario', $cdUsuario);
-                  });
-            });
-    }
-
-    public function listProtocolosPrescricao(Request $request){
-
-            $busca = trim((string) $request->input('busca', ''));
-            $offset = max(0, (int) $request->input('offset', 0));
-            $limite = 20;
-
-            $query = $this->queryProtocolosPrescricaoVisiveis();
-
-            if ($busca !== '') {
-                $query->where(function ($q) use ($busca) {
-                    $q->where('nome', 'like', '%' . $busca . '%')
-                      ->orWhereHas('itens', function ($qi) use ($busca) {
-                          $qi->where('titulo', 'like', '%' . $busca . '%');
-                      });
-                });
             }
+        });
 
-            $total = (clone $query)->count();
-
-            $protocolos = $query
-                ->with(['itens', 'usuario:cd_usuario,nm_usuario'])
-                ->orderBy('nome')
-                ->skip($offset)
-                ->take($limite)
-                ->get();
-
-            return response()->json([
-                'retorno' => $protocolos,
-                'total' => $total,
-                'restantes' => max(0, $total - $offset - $protocolos->count()),
-            ]);
-    }
-
-    public function aplicarProtocolosPrescricao(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'protocolos' => 'required|array|min:1',
-                'protocolos.*' => 'integer',
-            ], [
-                'protocolos.required' => 'Selecione ao menos um protocolo.',
-                'protocolos.min' => 'Selecione ao menos um protocolo.',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $ids = $request->input('protocolos');
-
-            $protocolos = $this->queryProtocolosPrescricaoVisiveis()
-                ->whereIn('id', $ids)
-                ->with('itens')
-                ->get()
-                ->sortBy(function ($p) use ($ids) { return array_search($p->id, $ids); });
-
-            if ($protocolos->isEmpty()) {
-                return response()->json(['message' => 'Protocolo não encontrado.','notice' =>true], 400);
-            }
-
-            DB::transaction(function () use ($protocolos, $agendamento) {
-                foreach ($protocolos as $protocolo) {
-                    foreach ($protocolo->itens as $item) {
-                        ProntuarioPrescricao::create([
-                            'id_medicamento' => $item->id_medicamento,
-                            'titulo' => $item->titulo,
-                            'produto' => $item->produto,
-                            'laboratorio' => $item->laboratorio,
-                            'apresentacao' => $item->apresentacao,
-                            'forma' => $item->forma,
-                            'oftalmologico' => $item->oftalmologico,
-                            'antimicrobiano' => $item->antimicrobiano,
-                            'controle_especial' => $item->controle_especial,
-                            'olho' => $item->olho,
-                            'informar_olho' => $item->informar_olho,
-                            'via' => $item->via,
-                            'dose' => $item->dose,
-                            'frequencia' => $item->frequencia,
-                            'duracao' => $item->duracao,
-                            'quantidade' => $item->quantidade,
-                            'orientacao_paciente' => $item->orientacao_paciente,
-                            'cd_agendamento' => $agendamento->cd_agendamento,
-                            'cd_paciente' => $agendamento->cd_paciente,
-                            'cd_usuario' => auth()->user()->cd_usuario ?? null,
-                        ]);
-                    }
-                }
-            });
-
-            $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
             ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
     // ---------- Orientação ao paciente: modelos (biblioteca) ----------
 
-    public function saveModeloOrientacaoPaciente(Request $request){
+    public function saveModeloOrientacaoPaciente(Request $request)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'name' => 'required|string|max:255',
-                'template' => 'required|string',
-            ], [
-                'name.required' => 'Informe o nome do modelo.',
-                'template.required' => 'Informe o texto da orientação.',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string|max:255',
+            'template' => 'required|string',
+        ], [
+            'name.required' => 'Informe o nome do modelo.',
+            'template.required' => 'Informe o texto da orientação.',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $retorno = OrientacaoPaciente::create([
-                'id' => (string) Str::uuid(),
-                'name' => trim($request->input('name')),
-                'template' => $request->input('template'),
-                // professional_id preenchido => modelo do usuário (editável); nulo = padrão do sistema
-                'professional_id' => auth()->user()->cd_usuario ?? 'usuario',
-            ]);
+        $retorno = OrientacaoPaciente::create([
+            'id' => (string) Str::uuid(),
+            'name' => trim($request->input('name')),
+            'template' => $request->input('template'),
+            // professional_id preenchido => modelo do usuário (editável); nulo = padrão do sistema
+            'professional_id' => auth()->user()->cd_usuario ?? 'usuario',
+        ]);
 
-            return response()->json(['retorno' => $retorno->fresh()]);
+        return response()->json(['retorno' => $retorno->fresh()]);
     }
 
-    public function updateModeloOrientacaoPaciente(Request $request, $ID){
+    public function updateModeloOrientacaoPaciente(Request $request, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'name' => 'required|string|max:255',
-                'template' => 'required|string',
-            ], [
-                'name.required' => 'Informe o nome do modelo.',
-                'template.required' => 'Informe o texto da orientação.',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string|max:255',
+            'template' => 'required|string',
+        ], [
+            'name.required' => 'Informe o nome do modelo.',
+            'template.required' => 'Informe o texto da orientação.',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $modelo = OrientacaoPaciente::find($ID);
-            if (!$modelo) {
-                return response()->json(['message' => 'Modelo não encontrado.','notice' =>true], 404);
-            }
-            if ($modelo->sistema) {
-                return response()->json(['message' => 'Modelo padrão do sistema não pode ser alterado.','notice' =>true], 403);
-            }
+        $modelo = OrientacaoPaciente::find($ID);
+        if (!$modelo) {
+            return response()->json(['message' => 'Modelo não encontrado.', 'notice' => true], 404);
+        }
+        if ($modelo->sistema) {
+            return response()->json(['message' => 'Modelo padrão do sistema não pode ser alterado.', 'notice' => true], 403);
+        }
 
-            $modelo->update([
-                'name' => trim($request->input('name')),
-                'template' => $request->input('template'),
-            ]);
+        $modelo->update([
+            'name' => trim($request->input('name')),
+            'template' => $request->input('template'),
+        ]);
 
-            return response()->json(['retorno' => $modelo->fresh()]);
+        return response()->json(['retorno' => $modelo->fresh()]);
     }
 
-    public function deleteModeloOrientacaoPaciente(Request $request, $ID){
+    public function deleteModeloOrientacaoPaciente(Request $request, $ID)
+    {
 
-            $modelo = OrientacaoPaciente::find($ID);
-            if (!$modelo) {
-                return response()->json(['message' => 'Modelo não encontrado.','notice' =>true], 404);
-            }
-            if ($modelo->sistema) {
-                return response()->json(['message' => 'Modelo padrão do sistema não pode ser excluído.','notice' =>true], 403);
-            }
+        $modelo = OrientacaoPaciente::find($ID);
+        if (!$modelo) {
+            return response()->json(['message' => 'Modelo não encontrado.', 'notice' => true], 404);
+        }
+        if ($modelo->sistema) {
+            return response()->json(['message' => 'Modelo padrão do sistema não pode ser excluído.', 'notice' => true], 403);
+        }
 
-            $modelo->delete();
+        $modelo->delete();
 
-            return response()->json(['retorno' => true]);
+        return response()->json(['retorno' => true]);
     }
 
     // ---------- Orientação ao paciente: itens do atendimento ----------
@@ -3824,68 +4079,71 @@ class ProntuarioEletronico extends Controller
         return ProntuarioOrientacaoPaciente::where('cd_agendamento', $agendamento->cd_agendamento)->orderBy('id')->get();
     }
 
-    public function saveOrientacaoPaciente(Request $request, Agendamento $agendamento){
+    public function saveOrientacaoPaciente(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'titulo' => 'nullable|string|max:255',
-                'conteudo' => 'required|string',
-                'id_modelo' => 'nullable|string|max:36',
-            ], [
-                'conteudo.required' => 'Preencha o comentário da orientação.',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'titulo' => 'nullable|string|max:255',
+            'conteudo' => 'required|string',
+            'id_modelo' => 'nullable|string|max:36',
+        ], [
+            'conteudo.required' => 'Preencha o comentário da orientação.',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $proximaPagina = $this->listaOrientacoesPaciente($agendamento)->count() + 1;
+        $proximaPagina = $this->listaOrientacoesPaciente($agendamento)->count() + 1;
 
-            ProntuarioOrientacaoPaciente::create([
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'id_modelo' => $request->input('id_modelo') ?: null,
-                'titulo' => trim((string) $request->input('titulo')) ?: 'Orientação',
-                'conteudo' => $request->input('conteudo'),
-                'pagina' => $proximaPagina,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
+        ProntuarioOrientacaoPaciente::create([
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'id_modelo' => $request->input('id_modelo') ?: null,
+            'titulo' => trim((string) $request->input('titulo')) ?: 'Orientação',
+            'conteudo' => $request->input('conteudo'),
+            'pagina' => $proximaPagina,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
 
-            return response()->json(['retorno' => $this->listaOrientacoesPaciente($agendamento)]);
+        return response()->json(['retorno' => $this->listaOrientacoesPaciente($agendamento)]);
     }
 
-    public function updateOrientacaoPaciente(Request $request, Agendamento $agendamento, $ID){
+    public function updateOrientacaoPaciente(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'titulo' => 'nullable|string|max:255',
-                'conteudo' => 'nullable|string',
-                'pagina' => 'nullable|integer|min:1|max:99',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'titulo' => 'nullable|string|max:255',
+            'conteudo' => 'nullable|string',
+            'pagina' => 'nullable|integer|min:1|max:99',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $dados = [];
-            if ($request->filled('titulo')) $dados['titulo'] = trim($request->input('titulo'));
-            if ($request->filled('conteudo')) $dados['conteudo'] = $request->input('conteudo');
-            if ($request->filled('pagina')) $dados['pagina'] = (int) $request->input('pagina');
+        $dados = [];
+        if ($request->filled('titulo')) $dados['titulo'] = trim($request->input('titulo'));
+        if ($request->filled('conteudo')) $dados['conteudo'] = $request->input('conteudo');
+        if ($request->filled('pagina')) $dados['pagina'] = (int) $request->input('pagina');
 
-            if ($dados) {
-                ProntuarioOrientacaoPaciente::where('id', $ID)
-                    ->where('cd_agendamento', $agendamento->cd_agendamento)
-                    ->update($dados);
-            }
-
-            return response()->json(['retorno' => $this->listaOrientacoesPaciente($agendamento)]);
-    }
-
-    public function deleteOrientacaoPaciente(Request $request, Agendamento $agendamento, $ID){
-
+        if ($dados) {
             ProntuarioOrientacaoPaciente::where('id', $ID)
                 ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+                ->update($dados);
+        }
 
-            return response()->json(['retorno' => $this->listaOrientacoesPaciente($agendamento)]);
+        return response()->json(['retorno' => $this->listaOrientacoesPaciente($agendamento)]);
+    }
+
+    public function deleteOrientacaoPaciente(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioOrientacaoPaciente::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
+
+        return response()->json(['retorno' => $this->listaOrientacoesPaciente($agendamento)]);
     }
 
     // ---------- Laudos: modelos (biblioteca laudos_medico) ----------
@@ -3901,52 +4159,55 @@ class ProntuarioEletronico extends Controller
         ]);
     }
 
-    public function saveModeloLaudo(Request $request){
+    public function saveModeloLaudo(Request $request)
+    {
 
-            $validator = $this->validarModeloLaudo($request);
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        $validator = $this->validarModeloLaudo($request);
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $retorno = LaudoMedico::create([
-                'id' => (string) Str::uuid(),
-                'nm_laudo' => trim($request->input('nm_laudo')),
-                'template' => $request->input('template'),
-            ]);
+        $retorno = LaudoMedico::create([
+            'id' => (string) Str::uuid(),
+            'nm_laudo' => trim($request->input('nm_laudo')),
+            'template' => $request->input('template'),
+        ]);
 
-            return response()->json(['retorno' => $retorno->fresh()]);
+        return response()->json(['retorno' => $retorno->fresh()]);
     }
 
-    public function updateModeloLaudo(Request $request, $ID){
+    public function updateModeloLaudo(Request $request, $ID)
+    {
 
-            $validator = $this->validarModeloLaudo($request);
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        $validator = $this->validarModeloLaudo($request);
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $modelo = LaudoMedico::find($ID);
-            if (!$modelo) {
-                return response()->json(['message' => 'Modelo não encontrado.','notice' =>true], 404);
-            }
+        $modelo = LaudoMedico::find($ID);
+        if (!$modelo) {
+            return response()->json(['message' => 'Modelo não encontrado.', 'notice' => true], 404);
+        }
 
-            $modelo->update([
-                'nm_laudo' => trim($request->input('nm_laudo')),
-                'template' => $request->input('template'),
-            ]);
+        $modelo->update([
+            'nm_laudo' => trim($request->input('nm_laudo')),
+            'template' => $request->input('template'),
+        ]);
 
-            return response()->json(['retorno' => $modelo->fresh()]);
+        return response()->json(['retorno' => $modelo->fresh()]);
     }
 
-    public function deleteModeloLaudo(Request $request, $ID){
+    public function deleteModeloLaudo(Request $request, $ID)
+    {
 
-            $modelo = LaudoMedico::find($ID);
-            if (!$modelo) {
-                return response()->json(['message' => 'Modelo não encontrado.','notice' =>true], 404);
-            }
+        $modelo = LaudoMedico::find($ID);
+        if (!$modelo) {
+            return response()->json(['message' => 'Modelo não encontrado.', 'notice' => true], 404);
+        }
 
-            $modelo->delete();
+        $modelo->delete();
 
-            return response()->json(['retorno' => true]);
+        return response()->json(['retorno' => true]);
     }
 
     // ---------- Laudos: itens do atendimento ----------
@@ -3981,360 +4242,399 @@ class ProntuarioEletronico extends Controller
         ];
     }
 
-    public function saveLaudo(Request $request, Agendamento $agendamento){
+    public function saveLaudo(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = $this->validarLaudo($request);
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        $validator = $this->validarLaudo($request);
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioLaudo::create(array_merge($this->dadosLaudo($request), [
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]));
+        ProntuarioLaudo::create(array_merge($this->dadosLaudo($request), [
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]));
 
-            return response()->json(['retorno' => $this->listaLaudos($agendamento)]);
+        return response()->json(['retorno' => $this->listaLaudos($agendamento)]);
     }
 
-    public function updateLaudo(Request $request, Agendamento $agendamento, $ID){
+    public function updateLaudo(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = $this->validarLaudo($request);
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        $validator = $this->validarLaudo($request);
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioLaudo::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update($this->dadosLaudo($request));
+        ProntuarioLaudo::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update($this->dadosLaudo($request));
 
-            return response()->json(['retorno' => $this->listaLaudos($agendamento)]);
+        return response()->json(['retorno' => $this->listaLaudos($agendamento)]);
     }
 
-    public function deleteLaudo(Request $request, Agendamento $agendamento, $ID){
+    public function deleteLaudo(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioLaudo::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        ProntuarioLaudo::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            return response()->json(['retorno' => $this->listaLaudos($agendamento)]);
+        return response()->json(['retorno' => $this->listaLaudos($agendamento)]);
     }
 
-    public function deletePrescricao(Request $request, Agendamento $agendamento, $ID){
+    public function deletePrescricao(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioPrescricao::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        ProntuarioPrescricao::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
+        $retorno = ProntuarioPrescricao::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveSolicitacaoExame(Request $request, Agendamento $agendamento){
+    public function saveSolicitacaoExame(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_exame' => 'required',
-                'exame' => 'required',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_exame' => 'required',
+            'exame' => 'required',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioSolicitacaoExames::create([
-                'id_exame' => $request->input('id_exame'),
-                'exame' => $request->input('exame'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
+        ProntuarioSolicitacaoExames::create([
+            'id_exame' => $request->input('id_exame'),
+            'exame' => $request->input('exame'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'lateralidade' => $request->input('lateralidade') ?? null,
+            'comentario' => $request->input('comentario') ?? null,
+            'pagina' => $request->input('pagina') ?? 1,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updateSolicitacaoExame(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioSolicitacaoExames::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'lateralidade' => $request->input('lateralidade') ?? null,
                 'comentario' => $request->input('comentario') ?? null,
                 'pagina' => $request->input('pagina') ?? 1,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
 
-            $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
             ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updateSolicitacaoExame(Request $request, Agendamento $agendamento, $ID){
+    public function deleteSolicitacaoExame(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioSolicitacaoExames::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'lateralidade' => $request->input('lateralidade') ?? null,
-                    'comentario' => $request->input('comentario') ?? null,
-                    'pagina' => $request->input('pagina') ?? 1,
-                ]);
+        ProntuarioSolicitacaoExames::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
             ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteSolicitacaoExame(Request $request, Agendamento $agendamento, $ID){
+    public function clearSolicitacaoExames(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioSolicitacaoExames::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)->delete();
 
-            $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => []]);
     }
 
-    public function clearSolicitacaoExames(Request $request, Agendamento $agendamento){
+    public function bulkPaginaSolicitacaoExames(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)->delete();
+        $validator = Validator::make($request->all(), [
+            'pagina' => 'required|integer|min:1',
+        ]);
 
-            return response()->json(['retorno' => []]);
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update(['pagina' => $request->input('pagina')]);
+
+        $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function bulkPaginaSolicitacaoExames(Request $request, Agendamento $agendamento){
+    public function aplicarPacotesSolicitacaoExames(Request $request, Agendamento $agendamento)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'pagina' => 'required|integer|min:1',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'pacote_ids' => 'required|array|min:1',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update(['pagina' => $request->input('pagina')]);
+        $itens = ProntuarioPacoteExamesItem::whereIn('id_pacote', $request->input('pacote_ids'))->get();
 
-            $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function aplicarPacotesSolicitacaoExames(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'pacote_ids' => 'required|array|min:1',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $itens = ProntuarioPacoteExamesItem::whereIn('id_pacote', $request->input('pacote_ids'))->get();
-
-            foreach ($itens as $item) {
-                ProntuarioSolicitacaoExames::create([
-                    'id_exame' => $item->id_exame,
-                    'exame' => $item->exame,
-                    'lateralidade' => $item->lateralidade,
-                    'comentario' => $item->comentario,
-                    'pagina' => 1,
-                    'cd_agendamento' => $agendamento->cd_agendamento,
-                    'cd_paciente' => $agendamento->cd_paciente,
-                    'cd_usuario' => auth()->user()->cd_usuario ?? null,
-                ]);
-            }
-
-            $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function storePacoteExames(Request $request){
-
-            $validator = Validator::make($request->all(), [
-                'nome' => 'required|string|max:70',
-                'itens' => 'required|array|min:1',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $pacote = ProntuarioPacoteExames::create([
-                'nome' => $request->input('nome'),
-                'observacao' => $request->input('observacao') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            foreach ($request->input('itens') as $item) {
-                ProntuarioPacoteExamesItem::create([
-                    'id_pacote' => $pacote->id,
-                    'id_exame' => $item['id_exame'] ?? null,
-                    'exame' => $item['exame'] ?? null,
-                    'lateralidade' => $item['lateralidade'] ?? null,
-                    'comentario' => $item['comentario'] ?? null,
-                ]);
-            }
-
-            $retorno = ProntuarioPacoteExames::with('itens')->orderBy('nome')->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function updatePacoteExames(Request $request, $ID){
-
-            $validator = Validator::make($request->all(), [
-                'nome' => 'required|string|max:70',
-                'itens' => 'required|array|min:1',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $pacote = ProntuarioPacoteExames::findOrFail($ID);
-            $pacote->update([
-                'nome' => $request->input('nome'),
-                'observacao' => $request->input('observacao') ?? null,
-            ]);
-
-            ProntuarioPacoteExamesItem::where('id_pacote', $pacote->id)->delete();
-
-            foreach ($request->input('itens') as $item) {
-                ProntuarioPacoteExamesItem::create([
-                    'id_pacote' => $pacote->id,
-                    'id_exame' => $item['id_exame'] ?? null,
-                    'exame' => $item['exame'] ?? null,
-                    'lateralidade' => $item['lateralidade'] ?? null,
-                    'comentario' => $item['comentario'] ?? null,
-                ]);
-            }
-
-            $retorno = ProntuarioPacoteExames::with('itens')->orderBy('nome')->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deletePacoteExames(Request $request, $ID){
-
-            ProntuarioPacoteExames::where('id', $ID)->delete();
-
-            $retorno = ProntuarioPacoteExames::with('itens')->orderBy('nome')->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function storeTratamento(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'tipo_tratamento' => 'required|in:injecao,laserterapia',
-                'tratamento_para' => 'nullable|string',
-                'intervalo_tipo' => 'nullable|string',
-                'quantidade_sessoes' => 'required|integer|min:1|max:10',
-                'lateralidade' => 'nullable|string',
-                'via' => 'nullable|string',
-                'tipo_laser' => 'nullable|string',
-                'id_farmaco' => 'nullable|string',
-                'farmaco' => 'nullable|string',
-                'id_procedimento' => 'nullable|string',
-                'procedimento' => 'nullable|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $tratamento = ProntuarioTratamento::create([
+        foreach ($itens as $item) {
+            ProntuarioSolicitacaoExames::create([
+                'id_exame' => $item->id_exame,
+                'exame' => $item->exame,
+                'lateralidade' => $item->lateralidade,
+                'comentario' => $item->comentario,
+                'pagina' => 1,
                 'cd_agendamento' => $agendamento->cd_agendamento,
                 'cd_paciente' => $agendamento->cd_paciente,
-                'tipo_tratamento' => $request->input('tipo_tratamento'),
-                'tratamento_para' => $request->input('tratamento_para') ?? null,
-                'intervalo_tipo' => $request->input('intervalo_tipo') ?? null,
-                'em_andamento' => 1,
                 'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
+        }
 
-            for ($i = 1; $i <= (int) $request->input('quantidade_sessoes'); $i++) {
-                ProntuarioTratamentoDose::create([
-                    'id_tratamento' => $tratamento->id,
-                    'ordem' => $i,
-                    'via' => $request->input('via') ?? null,
-                    'tipo_laser' => $request->input('tipo_laser') ?? null,
-                    'id_farmaco' => $request->input('id_farmaco') ?? null,
-                    'farmaco' => $request->input('farmaco') ?? null,
-                    'id_procedimento' => $request->input('id_procedimento') ?? null,
-                    'procedimento' => $request->input('procedimento') ?? null,
-                    'lateralidade' => $request->input('lateralidade') ?? null,
-                    'situacao' => 'pendente',
-                ]);
-            }
+        $retorno = ProntuarioSolicitacaoExames::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
-
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function toggleEmAndamentoTratamento(Request $request, Agendamento $agendamento, $ID){
+    public function storePacoteExames(Request $request)
+    {
 
-            $tratamento = ProntuarioTratamento::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->first();
+        $validator = Validator::make($request->all(), [
+            'nome' => 'required|string|max:70',
+            'itens' => 'required|array|min:1',
+        ]);
 
-            if ($tratamento) {
-                $tratamento->update(['em_andamento' => $tratamento->em_andamento ? 0 : 1]);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
+        $pacote = ProntuarioPacoteExames::create([
+            'nome' => $request->input('nome'),
+            'observacao' => $request->input('observacao') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
 
-            return response()->json(['retorno' => $retorno]);
+        foreach ($request->input('itens') as $item) {
+            ProntuarioPacoteExamesItem::create([
+                'id_pacote' => $pacote->id,
+                'id_exame' => $item['id_exame'] ?? null,
+                'exame' => $item['exame'] ?? null,
+                'lateralidade' => $item['lateralidade'] ?? null,
+                'comentario' => $item['comentario'] ?? null,
+            ]);
+        }
+
+        $retorno = ProntuarioPacoteExames::with('itens')->orderBy('nome')->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteTratamento(Request $request, Agendamento $agendamento, $ID){
+    public function updatePacoteExames(Request $request, $ID)
+    {
 
-            ProntuarioTratamento::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        $validator = Validator::make($request->all(), [
+            'nome' => 'required|string|max:70',
+            'itens' => 'required|array|min:1',
+        ]);
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
+        $pacote = ProntuarioPacoteExames::findOrFail($ID);
+        $pacote->update([
+            'nome' => $request->input('nome'),
+            'observacao' => $request->input('observacao') ?? null,
+        ]);
+
+        ProntuarioPacoteExamesItem::where('id_pacote', $pacote->id)->delete();
+
+        foreach ($request->input('itens') as $item) {
+            ProntuarioPacoteExamesItem::create([
+                'id_pacote' => $pacote->id,
+                'id_exame' => $item['id_exame'] ?? null,
+                'exame' => $item['exame'] ?? null,
+                'lateralidade' => $item['lateralidade'] ?? null,
+                'comentario' => $item['comentario'] ?? null,
+            ]);
+        }
+
+        $retorno = ProntuarioPacoteExames::with('itens')->orderBy('nome')->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updateOutrasInformacoesTratamento(Request $request, Agendamento $agendamento, $ID){
+    public function deletePacoteExames(Request $request, $ID)
+    {
 
-            ProntuarioTratamento::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'outras_informacoes' => $request->input('outras_informacoes') ?? null,
-                    'id_template_tratamento' => $request->input('id_template_tratamento') ?? null,
-                ]);
+        ProntuarioPacoteExames::where('id', $ID)->delete();
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
+        $retorno = ProntuarioPacoteExames::with('itens')->orderBy('nome')->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function addDoseTratamento(Request $request, Agendamento $agendamento, $idTratamento){
+    public function storeTratamento(Request $request, Agendamento $agendamento)
+    {
 
-            $tratamento = ProntuarioTratamento::where('id', $idTratamento)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->first();
+        $validator = Validator::make($request->all(), [
+            'tipo_tratamento' => 'required|in:injecao,laserterapia',
+            'tratamento_para' => 'nullable|string',
+            'intervalo_tipo' => 'nullable|string',
+            'quantidade_sessoes' => 'required|integer|min:1|max:10',
+            'lateralidade' => 'nullable|string',
+            'via' => 'nullable|string',
+            'tipo_laser' => 'nullable|string',
+            'id_farmaco' => 'nullable|string',
+            'farmaco' => 'nullable|string',
+            'id_procedimento' => 'nullable|string',
+            'procedimento' => 'nullable|string',
+        ]);
 
-            if (!$tratamento) {
-                return response()->json(['message' => 'Tratamento não encontrado','notice' =>true], 404);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $ordem = (ProntuarioTratamentoDose::where('id_tratamento', $tratamento->id)->max('ordem') ?? 0) + 1;
+        $tratamento = ProntuarioTratamento::create([
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'tipo_tratamento' => $request->input('tipo_tratamento'),
+            'tratamento_para' => $request->input('tratamento_para') ?? null,
+            'intervalo_tipo' => $request->input('intervalo_tipo') ?? null,
+            'em_andamento' => 1,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
 
+        for ($i = 1; $i <= (int) $request->input('quantidade_sessoes'); $i++) {
             ProntuarioTratamentoDose::create([
                 'id_tratamento' => $tratamento->id,
-                'ordem' => $ordem,
+                'ordem' => $i,
+                'via' => $request->input('via') ?? null,
+                'tipo_laser' => $request->input('tipo_laser') ?? null,
+                'id_farmaco' => $request->input('id_farmaco') ?? null,
+                'farmaco' => $request->input('farmaco') ?? null,
+                'id_procedimento' => $request->input('id_procedimento') ?? null,
+                'procedimento' => $request->input('procedimento') ?? null,
+                'lateralidade' => $request->input('lateralidade') ?? null,
+                'situacao' => 'pendente',
+            ]);
+        }
+
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function toggleEmAndamentoTratamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        $tratamento = ProntuarioTratamento::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->first();
+
+        if ($tratamento) {
+            $tratamento->update(['em_andamento' => $tratamento->em_andamento ? 0 : 1]);
+        }
+
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteTratamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioTratamento::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
+
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updateOutrasInformacoesTratamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioTratamento::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
+                'outras_informacoes' => $request->input('outras_informacoes') ?? null,
+                'id_template_tratamento' => $request->input('id_template_tratamento') ?? null,
+            ]);
+
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function addDoseTratamento(Request $request, Agendamento $agendamento, $idTratamento)
+    {
+
+        $tratamento = ProntuarioTratamento::where('id', $idTratamento)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->first();
+
+        if (!$tratamento) {
+            return response()->json(['message' => 'Tratamento não encontrado', 'notice' => true], 404);
+        }
+
+        $ordem = (ProntuarioTratamentoDose::where('id_tratamento', $tratamento->id)->max('ordem') ?? 0) + 1;
+
+        ProntuarioTratamentoDose::create([
+            'id_tratamento' => $tratamento->id,
+            'ordem' => $ordem,
+            'via' => $request->input('via') ?? null,
+            'tipo_laser' => $request->input('tipo_laser') ?? null,
+            'id_farmaco' => $request->input('id_farmaco') ?? null,
+            'farmaco' => $request->input('farmaco') ?? null,
+            'id_procedimento' => $request->input('id_procedimento') ?? null,
+            'procedimento' => $request->input('procedimento') ?? null,
+            'lateralidade' => $request->input('lateralidade') ?? null,
+            'situacao' => $request->input('situacao') ?? 'pendente',
+        ]);
+
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updateDoseTratamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioTratamentoDose::where('id', $ID)
+            ->update([
                 'via' => $request->input('via') ?? null,
                 'tipo_laser' => $request->input('tipo_laser') ?? null,
                 'id_farmaco' => $request->input('id_farmaco') ?? null,
@@ -4345,708 +4645,724 @@ class ProntuarioEletronico extends Controller
                 'situacao' => $request->input('situacao') ?? 'pendente',
             ]);
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updateDoseTratamento(Request $request, Agendamento $agendamento, $ID){
+    public function deleteDoseTratamento(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioTratamentoDose::where('id', $ID)
-                ->update([
-                    'via' => $request->input('via') ?? null,
-                    'tipo_laser' => $request->input('tipo_laser') ?? null,
-                    'id_farmaco' => $request->input('id_farmaco') ?? null,
-                    'farmaco' => $request->input('farmaco') ?? null,
-                    'id_procedimento' => $request->input('id_procedimento') ?? null,
-                    'procedimento' => $request->input('procedimento') ?? null,
-                    'lateralidade' => $request->input('lateralidade') ?? null,
-                    'situacao' => $request->input('situacao') ?? 'pendente',
-                ]);
+        ProntuarioTratamentoDose::where('id', $ID)->delete();
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
+        $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->with('doses')->orderBy('id')->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteDoseTratamento(Request $request, Agendamento $agendamento, $ID){
+    public function storeTemplateTratamento(Request $request)
+    {
 
-            ProntuarioTratamentoDose::where('id', $ID)->delete();
+        $validator = Validator::make($request->all(), [
+            'nome' => 'required|string|max:150',
+            'conteudo' => 'nullable|string',
+        ]);
 
-            $retorno = ProntuarioTratamento::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->with('doses')->orderBy('id')->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
+        $retorno = ProntuarioTemplateTratamento::create([
+            'nome' => $request->input('nome'),
+            'conteudo' => $request->input('conteudo') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function storeTemplateTratamento(Request $request){
+    public function updateTemplateTratamento(Request $request, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'nome' => 'required|string|max:150',
-                'conteudo' => 'nullable|string',
-            ]);
+        $validator = Validator::make($request->all(), [
+            'nome' => 'required|string|max:150',
+            'conteudo' => 'nullable|string',
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $retorno = ProntuarioTemplateTratamento::create([
-                'nome' => $request->input('nome'),
-                'conteudo' => $request->input('conteudo') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
+        $registro = ProntuarioTemplateTratamento::findOrFail($ID);
+        $registro->update([
+            'nome' => $request->input('nome'),
+            'conteudo' => $request->input('conteudo') ?? null,
+        ]);
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $registro]);
     }
 
-    public function updateTemplateTratamento(Request $request, $ID){
+    public function deleteTemplateTratamento(Request $request, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'nome' => 'required|string|max:150',
-                'conteudo' => 'nullable|string',
-            ]);
+        ProntuarioTemplateTratamento::where('id', $ID)->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $registro = ProntuarioTemplateTratamento::findOrFail($ID);
-            $registro->update([
-                'nome' => $request->input('nome'),
-                'conteudo' => $request->input('conteudo') ?? null,
-            ]);
-
-            return response()->json(['retorno' => $registro]);
+        return response()->json(['retorno' => true]);
     }
 
-    public function deleteTemplateTratamento(Request $request, $ID){
+    public function saveApa(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioTemplateTratamento::where('id', $ID)->delete();
+        $validator = Validator::make($request->all(), [
+            'exame' => 'required|string',
+            'id_exame' => 'nullable|string',
+        ]);
 
-            return response()->json(['retorno' => true]);
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioApa::create([
+            'id_exame' => $request->input('id_exame') ?? null,
+            'exame' => $request->input('exame'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioApa::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveApa(Request $request, Agendamento $agendamento){
+    public function deleteApa(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'exame' => 'required|string',
-                'id_exame' => 'nullable|string',
-            ]);
+        ProntuarioApa::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        $retorno = ProntuarioApa::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')->get();
 
-            ProntuarioApa::create([
-                'id_exame' => $request->input('id_exame') ?? null,
-                'exame' => $request->input('exame'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioApa::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')->get();
-
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteApa(Request $request, Agendamento $agendamento, $ID){
+    public function saveDadosAnestesia(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioApa::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        $validator = Validator::make($request->all(), [
+            'id_anestesia' => 'required',
+            'anestesia' => 'required',
+            'anestesista' => "nullable|string",
+        ]);
 
-            $retorno = ProntuarioApa::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
+        ProntuarioDadosAnestesia::create([
+            'id_anestesia' => $request->input('id_anestesia'),
+            'anestesia' => $request->input('anestesia'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'anestesista' => $request->input('anestesista') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioDadosAnestesia::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveDadosAnestesia(Request $request, Agendamento $agendamento){
+    public function updateDadosAnestesia(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_anestesia' => 'required',
-                'anestesia' => 'required',
-                'anestesista' => "nullable|string",
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_anestesia' => 'required',
+            'anestesia' => 'required',
+            'anestesista' => "nullable|string",
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioDadosAnestesia::create([
+        ProntuarioDadosAnestesia::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'id_anestesia' => $request->input('id_anestesia'),
                 'anestesia' => $request->input('anestesia'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
                 'anestesista' => $request->input('anestesista') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
 
-            $retorno = ProntuarioDadosAnestesia::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioDadosAnestesia::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updateDadosAnestesia(Request $request, Agendamento $agendamento, $ID){
+    public function deleteDadosAnestesia(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_anestesia' => 'required',
-                'anestesia' => 'required',
-                'anestesista' => "nullable|string",
-            ]);
+        ProntuarioDadosAnestesia::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioDadosAnestesia::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'id_anestesia' => $request->input('id_anestesia'),
-                    'anestesia' => $request->input('anestesia'),
-                    'anestesista' => $request->input('anestesista') ?? null,
-                ]);
-
-            $retorno = ProntuarioDadosAnestesia::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioDadosAnestesia::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteDadosAnestesia(Request $request, Agendamento $agendamento, $ID){
+    public function saveProdutoUtilizado(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioDadosAnestesia::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        $validator = Validator::make($request->all(), [
+            'id_produto' => 'required',
+            'produto' => 'required',
+            'quantidade' => "nullable|numeric",
+        ]);
 
-            $retorno = ProntuarioDadosAnestesia::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
+        ProntuarioProdutosUtilizados::create([
+            'id_produto' => $request->input('id_produto'),
+            'produto' => $request->input('produto'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'quantidade' => $request->input('quantidade') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioProdutosUtilizados::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function saveProdutoUtilizado(Request $request, Agendamento $agendamento){
+    public function updateProdutoUtilizado(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_produto' => 'required',
-                'produto' => 'required',
-                'quantidade' => "nullable|numeric",
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_produto' => 'required',
+            'produto' => 'required',
+            'quantidade' => "nullable|numeric",
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioProdutosUtilizados::create([
+        ProntuarioProdutosUtilizados::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'id_produto' => $request->input('id_produto'),
                 'produto' => $request->input('produto'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
                 'quantidade' => $request->input('quantidade') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
 
-            $retorno = ProntuarioProdutosUtilizados::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioProdutosUtilizados::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updateProdutoUtilizado(Request $request, Agendamento $agendamento, $ID){
+    public function deleteProdutoUtilizado(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_produto' => 'required',
-                'produto' => 'required',
-                'quantidade' => "nullable|numeric",
-            ]);
+        ProntuarioProdutosUtilizados::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioProdutosUtilizados::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'id_produto' => $request->input('id_produto'),
-                    'produto' => $request->input('produto'),
-                    'quantidade' => $request->input('quantidade') ?? null,
-                ]);
-
-            $retorno = ProntuarioProdutosUtilizados::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioProdutosUtilizados::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteProdutoUtilizado(Request $request, Agendamento $agendamento, $ID){
+    public function savePatologiaTratada(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioProdutosUtilizados::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
+        $validator = Validator::make($request->all(), [
+            'id_antecedente' => 'required',
+            'patologia' => 'required',
+            'lateralidade' => "nullable|string",
+            'comentario' => "nullable|string",
+        ]);
 
-            $retorno = ProntuarioProdutosUtilizados::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
+        ProntuarioPatologiaTratada::create([
+            'id_antecedente' => $request->input('id_antecedente'),
+            'patologia' => $request->input('patologia'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'lateralidade' => $request->input('lateralidade') ?? null,
+            'comentario' => $request->input('comentario') ?? null,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioPatologiaTratada::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function savePatologiaTratada(Request $request, Agendamento $agendamento){
+    public function updatePatologiaTratada(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_antecedente' => 'required',
-                'patologia' => 'required',
-                'lateralidade' => "nullable|string",
-                'comentario' => "nullable|string",
-            ]);
+        $validator = Validator::make($request->all(), [
+            'id_antecedente' => 'required',
+            'patologia' => 'required',
+            'lateralidade' => "nullable|string",
+            'comentario' => "nullable|string",
+        ]);
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            ProntuarioPatologiaTratada::create([
+        ProntuarioPatologiaTratada::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update([
                 'id_antecedente' => $request->input('id_antecedente'),
                 'patologia' => $request->input('patologia'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
                 'lateralidade' => $request->input('lateralidade') ?? null,
                 'comentario' => $request->input('comentario') ?? null,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
             ]);
 
-            $retorno = ProntuarioPatologiaTratada::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioPatologiaTratada::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function updatePatologiaTratada(Request $request, Agendamento $agendamento, $ID){
+    public function deletePatologiaTratada(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'id_antecedente' => 'required',
-                'patologia' => 'required',
-                'lateralidade' => "nullable|string",
-                'comentario' => "nullable|string",
-            ]);
+        ProntuarioPatologiaTratada::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioPatologiaTratada::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update([
-                    'id_antecedente' => $request->input('id_antecedente'),
-                    'patologia' => $request->input('patologia'),
-                    'lateralidade' => $request->input('lateralidade') ?? null,
-                    'comentario' => $request->input('comentario') ?? null,
-                ]);
-
-            $retorno = ProntuarioPatologiaTratada::where('cd_agendamento', $agendamento->cd_agendamento)
+        $retorno = ProntuarioPatologiaTratada::where('cd_agendamento', $agendamento->cd_agendamento)
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deletePatologiaTratada(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioPatologiaTratada::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioPatologiaTratada::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveAnotacaoCirurgica(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'conteudo' => 'required|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioAnotacaoCirurgica::create([
-                'conteudo' => $request->input('conteudo'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioAnotacaoCirurgica::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deleteAnotacaoCirurgica(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioAnotacaoCirurgica::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioAnotacaoCirurgica::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveIntercorrencia(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'conteudo' => 'required|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioIntercorrencia::create([
-                'conteudo' => $request->input('conteudo'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioIntercorrencia::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deleteIntercorrencia(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioIntercorrencia::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioIntercorrencia::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveDiagnostico(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'conteudo' => 'required|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioDiagnostico::create([
-                'conteudo' => $request->input('conteudo'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioDiagnostico::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deleteDiagnostico(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioDiagnostico::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioDiagnostico::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function buscarCid(Request $request){
-
-            $termo = $request->input('termo');
-
-            $cids = CID::query();
-
-            if ($termo) {
-                $cids->where(function($query) use ($termo) {
-                    $query->where('cd_grupo', 'like', "%{$termo}%")
-                        ->orWhere('cd_cid', 'like', "%{$termo}%")
-                        ->orWhere('ds_cid', 'like', "%{$termo}%");
-                });
-            }
-
-            $retorno = $cids->orderBy('ds_cid')->limit(20)->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveCid(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'cd_cid' => 'required|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $existeAlgumCid = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)->exists();
-
-            ProntuarioCid::create([
-                'cd_cid' => $request->input('cd_cid'),
-                'ds_cid' => $request->input('ds_cid'),
-                'predominante' => $existeAlgumCid ? 0 : 1,
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario ?? null,
-            ]);
-
-            $retorno = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function updatePredominanteCid(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update(['predominante' => 0]);
-
-            ProntuarioCid::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->update(['predominante' => 1]);
-
-            $retorno = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deleteCid(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioCid::where('id', $ID)
-                ->where('cd_agendamento', $agendamento->cd_agendamento)
-                ->delete();
-
-            $retorno = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
-                ->orderBy('id')
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveTemplateAnotacaoCirurgica(Request $request){
-
-            $validator = Validator::make($request->all(), [
-                'name' => 'required|string',
-                'template' => 'required|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $retorno = ProntuarioTemplatesCirur::create([
-                'id' => (string) Str::uuid(),
-                'name' => $request->input('name'),
-                'template' => $request->input('template'),
-                'active' => 1,
-            ]);
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function updateTemplateAnotacaoCirurgica(Request $request, $ID){
-
-            $validator = Validator::make($request->all(), [
-                'name' => 'required|string',
-                'template' => 'required|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $registro = ProntuarioTemplatesCirur::where('id', $ID)->first();
-
-            if (!$registro) {
-                return response()->json(['message' => 'Modelo não encontrado','notice' =>true], 404);
-            }
-
-            $registro->update([
-                'name' => $request->input('name'),
-                'template' => $request->input('template'),
-            ]);
-
-            return response()->json(['retorno' => $registro]);
-    }
-
-    public function deleteTemplateAnotacaoCirurgica(Request $request, $ID){
-
-            ProntuarioTemplatesCirur::where('id', $ID)->delete();
-
-            return response()->json(['retorno' => true]);
-    }
-
-    public function saveHabito(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'habito' => 'required',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioHabitos::create([
-                'habito' => $request->input('habito'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario,
-            ]);
-
-            $retorno = ProntuarioHabitos::where('cd_paciente', $agendamento->cd_paciente)
+    public function saveAnotacaoCirurgica(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'conteudo' => 'required|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioAnotacaoCirurgica::create([
+            'conteudo' => $request->input('conteudo'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioAnotacaoCirurgica::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function storeAparelhoCeratometria(Request $request){
+    public function deleteAnotacaoCirurgica(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            $validator = Validator::make($request->all(), [
-                'nm_aparelho' => 'required',
-            ]);
+        ProntuarioAnotacaoCirurgica::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            $retorno = AparelhoCeratometria::create([
-                'id' => Str::uuid(),
-                'nm_aparelho' => $request->input('nm_aparelho'),
-                'sn_ativo' => 'S',
-            ]);
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function deleteHabito(Request $request, Agendamento $agendamento, $ID){
-
-            ProntuarioHabitos::where('cd_habito', $ID)
-                ->where('cd_paciente', $agendamento->cd_paciente)
-                ->delete();
-
-            $retorno = ProntuarioHabitos::where('cd_paciente', $agendamento->cd_paciente)
-                ->get();
-
-            return response()->json(['retorno' => $retorno]);
-    }
-
-    public function saveOutroMedicamento(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'descricao' => 'required',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioOutroMedic::create([
-                'descricao' => $request->input('descricao'),
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'tipo' => 'U',
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario,
-            ]);
-
-            $retorno = ProntuarioOutroMedic::where('cd_paciente', $agendamento->cd_paciente)
+        $retorno = ProntuarioAnotacaoCirurgica::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteOutroMedicamento(Request $request, Agendamento $agendamento, $ID){
+    public function saveIntercorrencia(Request $request, Agendamento $agendamento)
+    {
 
-            ProntuarioOutroMedic::where('id', $ID)
-                ->where('cd_paciente', $agendamento->cd_paciente)
-                ->delete();
+        $validator = Validator::make($request->all(), [
+            'conteudo' => 'required|string',
+        ]);
 
-            $retorno = ProntuarioOutroMedic::where('cd_paciente', $agendamento->cd_paciente)
-                ->get();
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            return response()->json(['retorno' => $retorno]);
-    }
+        ProntuarioIntercorrencia::create([
+            'conteudo' => $request->input('conteudo'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
 
-    public function saveAlergia(Request $request, Agendamento $agendamento){
-
-            $validator = Validator::make($request->all(), [
-                'alergia' => 'required',
-                'comentario' => 'nullable|string',
-            ]);
-
-            if ($validator->fails()) {
-                return response()->json(['message' => $validator->errors()->first(),'notice' =>true], 400);
-            }
-
-            ProntuarioAlergias::create([
-                'alergia' => $request->input('alergia'),
-                'comentario' => $request->input('comentario') ?? null,
-                'cd_agendamento' => $agendamento->cd_agendamento,
-                'cd_paciente' => $agendamento->cd_paciente,
-                'cd_usuario' => auth()->user()->cd_usuario,
-            ]);
-
-            $retorno = ProntuarioAlergias::where('cd_paciente', $agendamento->cd_paciente)
+        $retorno = ProntuarioIntercorrencia::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
             ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function deleteAlergia(Request $request, Agendamento $agendamento, $ID){
+    public function deleteIntercorrencia(Request $request, Agendamento $agendamento, $ID)
+    {
 
-            ProntuarioAlergias::where('id', $ID)
-                ->where('cd_paciente', $agendamento->cd_paciente)
-                ->delete();
+        ProntuarioIntercorrencia::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
 
-            $retorno = ProntuarioAlergias::where('cd_paciente', $agendamento->cd_paciente)
-                ->get();
+        $retorno = ProntuarioIntercorrencia::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
 
-            return response()->json(['retorno' => $retorno]);
+        return response()->json(['retorno' => $retorno]);
     }
 
-    public function toggleOutroMedicamento(Request $request, Agendamento $agendamento, $ID){
+    public function saveDiagnostico(Request $request, Agendamento $agendamento)
+    {
 
-            $item = ProntuarioOutroMedic::where('id', $ID)
-                ->where('cd_paciente', $agendamento->cd_paciente)
-                ->first();
+        $validator = Validator::make($request->all(), [
+            'conteudo' => 'required|string',
+        ]);
 
-            if ($item) {
-                $item->update([
-                    'tipo' => $item->tipo == 'U' ? 'A' : 'U'
-                ]);
-            }
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
 
-            $retorno = ProntuarioOutroMedic::where('cd_paciente', $agendamento->cd_paciente)
-                ->get();
+        ProntuarioDiagnostico::create([
+            'conteudo' => $request->input('conteudo'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
 
-            return response()->json(['retorno' => $retorno]);
+        $retorno = ProntuarioDiagnostico::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteDiagnostico(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioDiagnostico::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
+
+        $retorno = ProntuarioDiagnostico::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function buscarCid(Request $request)
+    {
+
+        $termo = $request->input('termo');
+
+        $cids = CID::query();
+
+        if ($termo) {
+            $cids->where(function ($query) use ($termo) {
+                $query->where('cd_grupo', 'like', "%{$termo}%")
+                    ->orWhere('cd_cid', 'like', "%{$termo}%")
+                    ->orWhere('ds_cid', 'like', "%{$termo}%");
+            });
+        }
+
+        $retorno = $cids->orderBy('ds_cid')->limit(20)->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function saveCid(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'cd_cid' => 'required|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        $existeAlgumCid = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)->exists();
+
+        ProntuarioCid::create([
+            'cd_cid' => $request->input('cd_cid'),
+            'ds_cid' => $request->input('ds_cid'),
+            'predominante' => $existeAlgumCid ? 0 : 1,
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario ?? null,
+        ]);
+
+        $retorno = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updatePredominanteCid(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update(['predominante' => 0]);
+
+        ProntuarioCid::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->update(['predominante' => 1]);
+
+        $retorno = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteCid(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioCid::where('id', $ID)
+            ->where('cd_agendamento', $agendamento->cd_agendamento)
+            ->delete();
+
+        $retorno = ProntuarioCid::where('cd_agendamento', $agendamento->cd_agendamento)
+            ->orderBy('id')
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function saveTemplateAnotacaoCirurgica(Request $request)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string',
+            'template' => 'required|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        $retorno = ProntuarioTemplatesCirur::create([
+            'id' => (string) Str::uuid(),
+            'name' => $request->input('name'),
+            'template' => $request->input('template'),
+            'active' => 1,
+        ]);
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function updateTemplateAnotacaoCirurgica(Request $request, $ID)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'name' => 'required|string',
+            'template' => 'required|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        $registro = ProntuarioTemplatesCirur::where('id', $ID)->first();
+
+        if (!$registro) {
+            return response()->json(['message' => 'Modelo não encontrado', 'notice' => true], 404);
+        }
+
+        $registro->update([
+            'name' => $request->input('name'),
+            'template' => $request->input('template'),
+        ]);
+
+        return response()->json(['retorno' => $registro]);
+    }
+
+    public function deleteTemplateAnotacaoCirurgica(Request $request, $ID)
+    {
+
+        ProntuarioTemplatesCirur::where('id', $ID)->delete();
+
+        return response()->json(['retorno' => true]);
+    }
+
+    public function saveHabito(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'habito' => 'required',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioHabitos::create([
+            'habito' => $request->input('habito'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario,
+        ]);
+
+        $retorno = ProntuarioHabitos::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function storeAparelhoCeratometria(Request $request)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'nm_aparelho' => 'required',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        $retorno = AparelhoCeratometria::create([
+            'id' => Str::uuid(),
+            'nm_aparelho' => $request->input('nm_aparelho'),
+            'sn_ativo' => 'S',
+        ]);
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteHabito(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioHabitos::where('cd_habito', $ID)
+            ->where('cd_paciente', $agendamento->cd_paciente)
+            ->delete();
+
+        $retorno = ProntuarioHabitos::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function saveOutroMedicamento(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'descricao' => 'required',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioOutroMedic::create([
+            'descricao' => $request->input('descricao'),
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'tipo' => 'U',
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario,
+        ]);
+
+        $retorno = ProntuarioOutroMedic::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteOutroMedicamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioOutroMedic::where('id', $ID)
+            ->where('cd_paciente', $agendamento->cd_paciente)
+            ->delete();
+
+        $retorno = ProntuarioOutroMedic::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function saveAlergia(Request $request, Agendamento $agendamento)
+    {
+
+        $validator = Validator::make($request->all(), [
+            'alergia' => 'required',
+            'comentario' => 'nullable|string',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => $validator->errors()->first(), 'notice' => true], 400);
+        }
+
+        ProntuarioAlergias::create([
+            'alergia' => $request->input('alergia'),
+            'comentario' => $request->input('comentario') ?? null,
+            'cd_agendamento' => $agendamento->cd_agendamento,
+            'cd_paciente' => $agendamento->cd_paciente,
+            'cd_usuario' => auth()->user()->cd_usuario,
+        ]);
+
+        $retorno = ProntuarioAlergias::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function deleteAlergia(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        ProntuarioAlergias::where('id', $ID)
+            ->where('cd_paciente', $agendamento->cd_paciente)
+            ->delete();
+
+        $retorno = ProntuarioAlergias::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
+    }
+
+    public function toggleOutroMedicamento(Request $request, Agendamento $agendamento, $ID)
+    {
+
+        $item = ProntuarioOutroMedic::where('id', $ID)
+            ->where('cd_paciente', $agendamento->cd_paciente)
+            ->first();
+
+        if ($item) {
+            $item->update([
+                'tipo' => $item->tipo == 'U' ? 'A' : 'U'
+            ]);
+        }
+
+        $retorno = ProntuarioOutroMedic::where('cd_paciente', $agendamento->cd_paciente)
+            ->get();
+
+        return response()->json(['retorno' => $retorno]);
     }
 
     /**
@@ -5135,7 +5451,8 @@ class ProntuarioEletronico extends Controller
      */
     private $historicoSomenteAtendimento = null;
 
-    public function historico(Request $request, $tipo, Paciente $paciente, $agendamento){
+    public function historico(Request $request, $tipo, Paciente $paciente, $agendamento)
+    {
 
         $somenteAtendimento = $this->historicoSomenteAtendimento;
         $filtroAtendimento = function ($query) use ($somenteAtendimento) {
@@ -5144,17 +5461,27 @@ class ProntuarioEletronico extends Controller
             }
         };
 
-        if(($tipo=='bloco-historia-doenca-atual') || ($tipo=='bloco-anamnese')){
-            $nm_campo=''; $campo=''; $title= '';
-            if($tipo=='bloco-historia-doenca-atual') {$campo = 'hist_oft'; $nm_campo = 'hist_oft campo'; $title='História da Doença Atual';}
-            if($tipo=='bloco-anamnese') {$campo = 'anamnese'; $nm_campo = 'anamnese campo'; $title='Anamnese';}
-            $retorno = Agendamento::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)->whereRaw("$campo is not null")
-            ->when(!$somenteAtendimento, function ($query) use ($agendamento) {
-                $query->where('cd_agendamento', '<>', $agendamento);
-            })
-            ->with('profissional','paciente')
-            ->selectRaw("$nm_campo, data_horario, cd_profissional")
-            ->orderBy("data_horario","desc")->get();
+        if (($tipo == 'bloco-historia-doenca-atual') || ($tipo == 'bloco-anamnese')) {
+            $nm_campo = '';
+            $campo = '';
+            $title = '';
+            if ($tipo == 'bloco-historia-doenca-atual') {
+                $campo = 'hist_oft';
+                $nm_campo = 'hist_oft campo';
+                $title = 'História da Doença Atual';
+            }
+            if ($tipo == 'bloco-anamnese') {
+                $campo = 'anamnese';
+                $nm_campo = 'anamnese campo';
+                $title = 'Anamnese';
+            }
+            $retorno = Agendamento::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)->whereRaw("$campo is not null")
+                ->when(!$somenteAtendimento, function ($query) use ($agendamento) {
+                    $query->where('cd_agendamento', '<>', $agendamento);
+                })
+                ->with('profissional', 'paciente')
+                ->selectRaw("$nm_campo, data_horario, cd_profissional")
+                ->orderBy("data_horario", "desc")->get();
             $conteudo =  view('rpclinica.prontuario_eletronico.anamnese_oftalmologica.historico_anamnese', ['bloco' => $tipo, 'retorno' => $retorno])->render();
 
             return response()->json([
@@ -5164,10 +5491,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-antecedentes-oftalmologicos'){
-            $retorno = ProntuarioAntecedentes::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-antecedentes-oftalmologicos') {
+            $retorno = ProntuarioAntecedentes::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.anamnese_oftalmologica.historico_anamnese', ['bloco' => $tipo, 'retorno' => $retorno])->render();
             return response()->json([
                 'retorno' => $retorno->toArray() ?? [],
@@ -5176,10 +5503,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-cirurgias-oftalmologicas-anteriores'){
-            $retorno = ProntuarioCirurgiasAnteriores::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-cirurgias-oftalmologicas-anteriores') {
+            $retorno = ProntuarioCirurgiasAnteriores::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.anamnese_oftalmologica.historico_anamnese', ['bloco' => $tipo, 'retorno' => $retorno])->render();
 
             return response()->json([
@@ -5189,22 +5516,21 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-habitos-de-vida'){
-            $retorno = ProntuarioHabitos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-habitos-de-vida') {
+            $retorno = ProntuarioHabitos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.anamnese_oftalmologica.historico_anamnese', ['bloco' => $tipo, 'retorno' => $retorno])->render();
             return response()->json([
                 'retorno' => $retorno->toArray() ?? [],
                 'title' => 'Hábitos de vida',
                 'conteudo' => $conteudo ?? ''
             ]);
-
         }
-        if($tipo=='bloco-outros-medicamentos-em-uso'){
-            $retorno = ProntuarioOutroMedic::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-outros-medicamentos-em-uso') {
+            $retorno = ProntuarioOutroMedic::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.anamnese_oftalmologica.historico_anamnese', ['bloco' => $tipo, 'retorno' => $retorno])->render();
             return response()->json([
                 'retorno' => $retorno->toArray() ?? [],
@@ -5212,10 +5538,10 @@ class ProntuarioEletronico extends Controller
                 'conteudo' => $conteudo ?? ''
             ]);
         }
-        if($tipo=='bloco-alergias'){
-            $retorno = ProntuarioAlergias::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-alergias') {
+            $retorno = ProntuarioAlergias::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.anamnese_oftalmologica.historico_anamnese', ['bloco' => $tipo, 'retorno' => $retorno])->render();
             return response()->json([
                 'retorno' => $retorno->toArray() ?? [],
@@ -5224,11 +5550,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-avsc'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'avsc')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-avsc') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'avsc')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5238,11 +5564,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-avcc'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'avcc')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-avcc') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'avcc')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5252,10 +5578,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-tonometria'){
-            $retorno = ProntuarioTonometria::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-tonometria') {
+            $retorno = ProntuarioTonometria::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'bloco-tonometria', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5265,11 +5591,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-refracao-dinamica'){
-            $retorno = ProntuarioRefracoes::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame', 'autoref_dinamica')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-refracao-dinamica') {
+            $retorno = ProntuarioRefracoes::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame', 'autoref_dinamica')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'autorrefracao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5279,11 +5605,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-refracao-estatica'){
-            $retorno = ProntuarioRefracoes::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame', 'autoref_estatica')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-refracao-estatica') {
+            $retorno = ProntuarioRefracoes::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame', 'autoref_estatica')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'autorrefracao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5293,11 +5619,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-refracao-estatica'){
-            $retorno = ProntuarioRefracoes::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame', 'autoref_estatica')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-refracao-estatica') {
+            $retorno = ProntuarioRefracoes::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame', 'autoref_estatica')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'autorrefracao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5307,11 +5633,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-refracao-dinamica-sugestiva'){
-            $retorno = ProntuarioRefracoes::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame', 'refracao_dinamica')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-refracao-dinamica-sugestiva') {
+            $retorno = ProntuarioRefracoes::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame', 'refracao_dinamica')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'refracao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5321,11 +5647,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-refracao-estatica-sugestiva'){
-            $retorno = ProntuarioRefracoes::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame', 'refracao_estatica')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-refracao-estatica-sugestiva') {
+            $retorno = ProntuarioRefracoes::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame', 'refracao_estatica')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'refracao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5335,10 +5661,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-biomicroscopia'){
-            $retorno = ProntuarioBiomicroscopia::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-biomicroscopia') {
+            $retorno = ProntuarioBiomicroscopia::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5348,10 +5674,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-pressao-intraocular'){
-            $retorno = ProntuarioPressaoIntraocular::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','aparelho','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-pressao-intraocular') {
+            $retorno = ProntuarioPressaoIntraocular::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'aparelho', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5361,10 +5687,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-curva-tensional'){
-            $retorno = ProntuarioCurvaTensional::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','aparelho','agendamento','horas')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-curva-tensional') {
+            $retorno = ProntuarioCurvaTensional::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'aparelho', 'agendamento', 'horas')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5374,11 +5700,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-gonioscopia'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'gonioscopia')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-gonioscopia') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'gonioscopia')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5388,11 +5714,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-esquiascopia'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'esquiascopia')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-esquiascopia') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'esquiascopia')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5402,10 +5728,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-mapeamento-retina'){
-            $retorno = ProntuarioMapeamentoRetina::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-mapeamento-retina') {
+            $retorno = ProntuarioMapeamentoRetina::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'bloco-mapeamento-retina', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5415,11 +5741,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-cover-test'){
-            $retorno = ProntuarioDescricao::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'cover_test')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-cover-test') {
+            $retorno = ProntuarioDescricao::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'cover_test')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'descricao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5429,11 +5755,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-motilidade-ocular-extrinseca'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'motilidade-ocular')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-motilidade-ocular-extrinseca') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'motilidade-ocular')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5443,10 +5769,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-reflexos'){
-            $retorno = ProntuarioReflexos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-reflexos') {
+            $retorno = ProntuarioReflexos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'bloco-reflexos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5456,11 +5782,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-informacoes-adicionais'){
-            $retorno = ProntuarioDescricao::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'inf_adicionais')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-informacoes-adicionais') {
+            $retorno = ProntuarioDescricao::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'inf_adicionais')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'descricao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5470,11 +5796,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-teste-sensibilidade-mimica-facial'){
-            $retorno = ProntuarioDescricao::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'teste_sensibilidade')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-teste-sensibilidade-mimica-facial') {
+            $retorno = ProntuarioDescricao::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'teste_sensibilidade')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'descricao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5484,11 +5810,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-campo-confrontacao'){
-            $retorno = ProntuarioDescricao::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'campo_confrontacao')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-campo-confrontacao') {
+            $retorno = ProntuarioDescricao::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'campo_confrontacao')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'descricao', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5498,10 +5824,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-biometria'){
-            $retorno = ProntuarioBiometria::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-biometria') {
+            $retorno = ProntuarioBiometria::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
 
             $conteudo = view('rpclinica.prontuario_eletronico.exames_complementares.historico_exames_complementares', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
@@ -5512,11 +5838,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-retinografia'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'retinografia')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-retinografia') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'retinografia')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5526,11 +5852,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-paquimetria'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'paquimetria')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-paquimetria') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'paquimetria')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5540,10 +5866,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-campo-visual'){
-            $retorno = ProntuarioCampoVisual::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-campo-visual') {
+            $retorno = ProntuarioCampoVisual::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_complementares.historico_exames_complementares', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5553,10 +5879,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-oct-macula'){
-            $retorno = ProntuarioOctMacula::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-oct-macula') {
+            $retorno = ProntuarioOctMacula::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_complementares.historico_exames_complementares', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5566,11 +5892,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-oct-nervo-optico'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'oct_nervo_optico')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-oct-nervo-optico') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'oct_nervo_optico')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5580,11 +5906,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-oct-segmento-anterior'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'oct_seg_anterior')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-oct-segmento-anterior') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'oct_seg_anterior')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5594,11 +5920,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-oct-a'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'oct_a')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-oct-a') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'oct_a')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5608,11 +5934,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-tomografia-corneana_pentacam'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'tomog_corn_pent')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-tomografia-corneana_pentacam') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'tomog_corn_pent')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5622,11 +5948,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-microscopia-especular-corneana'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'micro_esp_cornea')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-microscopia-especular-corneana') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'micro_esp_cornea')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5636,11 +5962,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-indocianinografia-icg'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'indocianinog_icg')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-indocianinografia-icg') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'indocianinog_icg')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5650,11 +5976,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-angiofluoresceinografia-afg'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'angiofluoresc_afg')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-angiofluoresceinografia-afg') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'angiofluoresc_afg')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5664,11 +5990,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-usg-ocular'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'usg_ocular')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-usg-ocular') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'usg_ocular')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5678,11 +6004,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-eletrorretinograma-erg-campo-total'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'erg_campo_total')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-eletrorretinograma-erg-campo-total') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'erg_campo_total')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5692,11 +6018,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-eletrorretinograma-erg-multifocal'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'erg_multifocal')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-eletrorretinograma-erg-multifocal') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'erg_multifocal')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5706,11 +6032,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-potencial-visual-evocado-pve'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'pve')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-potencial-visual-evocado-pve') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'pve')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5720,11 +6046,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-pve-de-varredura'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'pve_varredura')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-pve-de-varredura') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'pve_varredura')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5734,11 +6060,11 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-potencial-acuidade-macular'){
-            $retorno = ProntuarioOlhos::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho', 'pot_acuid_macular')
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-potencial-acuidade-macular') {
+            $retorno = ProntuarioOlhos::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'pot_acuid_macular')
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_oftalmologica.historico_exames', ['bloco' => 'olhos', 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5748,10 +6074,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-topografia'){
-            $retorno = ProntuarioTopografia::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento','aparelhoOlho')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-topografia') {
+            $retorno = ProntuarioTopografia::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento', 'aparelhoOlho')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_complementares.historico_exames_complementares', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5761,10 +6087,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-tomografia-corneana_galilei'){
-            $retorno = ProntuarioTomogCornGalilei::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-tomografia-corneana_galilei') {
+            $retorno = ProntuarioTomogCornGalilei::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_complementares.historico_exames_complementares', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5774,10 +6100,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-ceratometria'){
-            $retorno = ProntuarioCeratometria::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento','aparelho_ceratometria')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-ceratometria') {
+            $retorno = ProntuarioCeratometria::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento', 'aparelho_ceratometria')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.exames_complementares.historico_exames_complementares', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5787,10 +6113,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-dados-cirurgia'){
-            $retorno = ProntuarioDadosCirurgia::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-dados-cirurgia') {
+            $retorno = ProntuarioDadosCirurgia::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.dados_cirurgia.historico_informacoes_cirurgicas', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5800,10 +6126,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-anestesia'){
-            $retorno = ProntuarioDadosAnestesia::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-anestesia') {
+            $retorno = ProntuarioDadosAnestesia::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.dados_cirurgia.historico_informacoes_cirurgicas', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5813,10 +6139,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-produtos-utilizados'){
-            $retorno = ProntuarioProdutosUtilizados::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-produtos-utilizados') {
+            $retorno = ProntuarioProdutosUtilizados::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.dados_cirurgia.historico_informacoes_cirurgicas', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5826,10 +6152,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-patologia-tratada'){
-            $retorno = ProntuarioPatologiaTratada::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-patologia-tratada') {
+            $retorno = ProntuarioPatologiaTratada::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.dados_cirurgia.historico_informacoes_cirurgicas', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5839,10 +6165,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-anotacao-cirurgica'){
-            $retorno = ProntuarioAnotacaoCirurgica::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-anotacao-cirurgica') {
+            $retorno = ProntuarioAnotacaoCirurgica::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.dados_cirurgia.historico_informacoes_cirurgicas', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5852,10 +6178,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-intercorrencias'){
-            $retorno = ProntuarioIntercorrencia::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-intercorrencias') {
+            $retorno = ProntuarioIntercorrencia::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.dados_cirurgia.historico_informacoes_cirurgicas', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5865,10 +6191,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-hipotese-diagnostica'){
-            $retorno = ProntuarioDiagnostico::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-hipotese-diagnostica') {
+            $retorno = ProntuarioDiagnostico::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.diagnostico.historico_diagnostico', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5878,10 +6204,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-cid'){
-            $retorno = ProntuarioCid::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-cid') {
+            $retorno = ProntuarioCid::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.diagnostico.historico_diagnostico', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5891,10 +6217,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-solicitacao-cirurgia'){
-            $retorno = ProntuarioSolicitacaoCirurgias::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-solicitacao-cirurgia') {
+            $retorno = ProntuarioSolicitacaoCirurgias::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.conduta.historico_conduta', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5904,10 +6230,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-encaminhamento'){
-            $retorno = ProntuarioEncaminhamento::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-encaminhamento') {
+            $retorno = ProntuarioEncaminhamento::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.conduta.historico_conduta', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5917,10 +6243,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-prescricao-medicamentosa'){
-            $retorno = ProntuarioPrescricao::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-prescricao-medicamentosa') {
+            $retorno = ProntuarioPrescricao::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.conduta.historico_conduta', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5930,13 +6256,13 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-solicitacao-exames'){
-            $retorno = ProntuarioSolicitacaoExames::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
-            $observacoes = ProntuarioDescricao::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->where('cd_exame_olho','solic_exames_obs')
-            ->get()->keyBy('cd_agendamento');
+        if ($tipo == 'bloco-solicitacao-exames') {
+            $retorno = ProntuarioSolicitacaoExames::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
+            $observacoes = ProntuarioDescricao::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->where('cd_exame_olho', 'solic_exames_obs')
+                ->get()->keyBy('cd_agendamento');
             $conteudo = view('rpclinica.prontuario_eletronico.conduta.historico_conduta', ['bloco' => $tipo, 'retorno' => $retorno, 'observacoes' => $observacoes, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5946,10 +6272,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-solicitacao-tratamento'){
-            $retorno = ProntuarioTratamento::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento','doses')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-solicitacao-tratamento') {
+            $retorno = ProntuarioTratamento::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento', 'doses')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.conduta.historico_conduta', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5959,10 +6285,10 @@ class ProntuarioEletronico extends Controller
             ]);
         }
 
-        if($tipo=='bloco-apa'){
-            $retorno = ProntuarioApa::where('cd_paciente',$paciente->cd_paciente)->tap($filtroAtendimento)
-            ->with('usuario','agendamento')
-            ->orderBy("created_at","desc")->get();
+        if ($tipo == 'bloco-apa') {
+            $retorno = ProntuarioApa::where('cd_paciente', $paciente->cd_paciente)->tap($filtroAtendimento)
+                ->with('usuario', 'agendamento')
+                ->orderBy("created_at", "desc")->get();
             $conteudo = view('rpclinica.prontuario_eletronico.conduta.historico_conduta', ['bloco' => $tipo, 'retorno' => $retorno, 'agendamento' => $agendamento ?? ''])->render();
 
             return response()->json([
@@ -5996,16 +6322,15 @@ class ProntuarioEletronico extends Controller
                 'conteudo' => $conteudo ?? ''
             ]);
         }
-
     }
 
 
     /**
      * Modal "Finalizar depois" (sair do prontuário sem finalizar): troca a situação do atendimento conforme a opção.
      *   dilatando -> situação "dilatando"        exame    -> situação "exame"
-     *   liberar   -> situação de atender='S' ("Atendido"), sem marcar como finalizado (exige CID)
-     *   manter    -> continua em atendimento (não altera nada)
-     *   cancelar  -> situação de cancelar='S' ("Cancelado")
+     *   liberar   -> situação configurada em ProntuarioConfiguracao::botao_atendido, sem marcar como finalizado (exige CID)
+     *   manter    -> situação configurada em ProntuarioConfiguracao::botao_andamento (consulta em andamento)
+     *   cancelar  -> situação configurada em ProntuarioConfiguracao::botao_cancelar
      */
     public function finalizarDepois(Request $request, Agendamento $agendamento)
     {
@@ -6015,8 +6340,24 @@ class ProntuarioEletronico extends Controller
         }
         $redirect = route('lista.prontuario');
 
-        if ($acao === 'manter') {
-            return response()->json(['message' => 'Consulta mantida em andamento.', 'redirect' => $redirect]);
+        // Manter em andamento, Liberar e Cancelar usam as situações da configuração do prontuário
+        // (botao_andamento / botao_atendido / botao_cancelar), que precisam existir em agendamento_situacao
+        $camposConfiguracao = [
+            'manter' => ['botao_andamento', 'consulta em andamento'],
+            'liberar' => ['botao_atendido', 'paciente atendido'],
+            'cancelar' => ['botao_cancelar', 'consulta cancelada'],
+        ];
+        $situacaoConfigurada = null;
+        if (isset($camposConfiguracao[$acao])) {
+            [$campo, $descricao] = $camposConfiguracao[$acao];
+            $situacaoConfigurada = optional(ProntuarioConfiguracao::first())->{$campo};
+            if (!$situacaoConfigurada || !AgendamentoSituacao::where('cd_situacao', $situacaoConfigurada)->exists()) {
+                return response()->json([
+                    'message' => 'A configuração do prontuário está inválida: a situação de ' . $descricao
+                        . ($situacaoConfigurada ? ' ("' . $situacaoConfigurada . '")' : '')
+                        . ' não existe no cadastro de situações. Verifique as configurações do prontuário.',
+                ], 422);
+            }
         }
 
         if ($agendamento->sn_finalizado === 'S') {
@@ -6031,10 +6372,21 @@ class ProntuarioEletronico extends Controller
         }
 
         $situacoes = [
-            'dilatando' => function () { return AgendamentoSituacao::where('cd_situacao', 'dilatando')->first(); },
-            'exame' => function () { return AgendamentoSituacao::where('cd_situacao', 'exame')->first(); },
-            'liberar' => function () { return AgendamentoSituacao::where('atender', 'S')->first(); },
-            'cancelar' => function () { return AgendamentoSituacao::where('cancelar', 'S')->where('sn_ativo', 'S')->first(); },
+            'dilatando' => function () {
+                return AgendamentoSituacao::where('cd_situacao', 'dilatando')->first();
+            },
+            'exame' => function () {
+                return AgendamentoSituacao::where('cd_situacao', 'exame')->first();
+            },
+            'liberar' => function () use ($situacaoConfigurada) {
+                return AgendamentoSituacao::where('cd_situacao', $situacaoConfigurada)->first();
+            },
+            'cancelar' => function () use ($situacaoConfigurada) {
+                return AgendamentoSituacao::where('cd_situacao', $situacaoConfigurada)->first();
+            },
+            'manter' => function () use ($situacaoConfigurada) {
+                return AgendamentoSituacao::where('cd_situacao', $situacaoConfigurada)->first();
+            },
         ];
         $situacao = $situacoes[$acao]();
         if (!$situacao) {
@@ -6046,6 +6398,7 @@ class ProntuarioEletronico extends Controller
             'exame' => ['PACIENTE EM EXAMES', 'Situação alterada para ' . $situacao->nm_situacao . '.'],
             'liberar' => ['PACIENTE LIBERADO PARA FINALIZAR A CONSULTA DEPOIS', 'Paciente liberado. A consulta pode ser finalizada depois.'],
             'cancelar' => ['USUARIO CANCELOU A CONSULTA', 'Consulta cancelada.'],
+            'manter' => ['USUARIO SAIU E MANTEVE A CONSULTA EM ANDAMENTO', 'Consulta mantida em andamento.'],
         ];
         [$log, $mensagem] = $mensagens[$acao];
 
@@ -6068,7 +6421,8 @@ class ProntuarioEletronico extends Controller
         return response()->json(['message' => $mensagem, 'redirect' => $redirect]);
     }
 
-    public function finalizarConsulta(Request $request, Agendamento $agendamento) {
+    public function finalizarConsulta(Request $request, Agendamento $agendamento)
+    {
 
         try {
 
@@ -6077,31 +6431,39 @@ class ProntuarioEletronico extends Controller
                 return response()->json(['message' => 'O CID é obrigatório. Informe ao menos um CID antes de finalizar a consulta.'], 422);
             }
 
-            $situacao = AgendamentoSituacao::where('atender','S')->first();
-            if(empty($situacao)){
-                return response()->json(['message' => 'Situação não configurada para essa ação!'], 400);
+            // A situação de finalizada vem da configuração do prontuário (botao_atendido) e precisa existir em agendamento_situacao
+            $situacaoAtendido = optional(ProntuarioConfiguracao::first())->botao_atendido;
+            $situacao = $situacaoAtendido ? AgendamentoSituacao::where('cd_situacao', $situacaoAtendido)->first() : null;
+            if (empty($situacao)) {
+                return response()->json([
+                    'message' => 'A configuração do prontuário está inválida: a situação de paciente atendido'
+                        . ($situacaoAtendido ? ' ("' . $situacaoAtendido . '")' : '')
+                        . ' não existe no cadastro de situações. Verifique as configurações do prontuário.',
+                ], 422);
             }
 
-           $returno = Agendamento::where('cd_agendamento',$agendamento->cd_agendamento)->update(['situacao' => $situacao->cd_situacao,
-                                'dt_finalizacao'=>date('Y-m-d H:i'),
-                                'usuario_finalizacao'=>$request->user()->cd_usuario,
-                                'sn_finalizado'=>'S']);
+            $returno = Agendamento::where('cd_agendamento', $agendamento->cd_agendamento)->update([
+                'situacao' => $situacao->cd_situacao,
+                'dt_finalizacao' => date('Y-m-d H:i'),
+                'usuario_finalizacao' => $request->user()->cd_usuario,
+                'sn_finalizado' => 'S'
+            ]);
 
+            AgendamentoSituacaoLog::create([
+                'cd_agendamento' => $agendamento->cd_agendamento,
+                'situacao' => $situacao->cd_situacao,
+                'cd_usuario' => $request->user()->cd_usuario,
+            ]);
 
-            funcLogsAtendimentoHelpers($agendamento->cd_agendamento,'USUARIO FINALIZOU ATENDIMENTO');
+            funcLogsAtendimentoHelpers($agendamento->cd_agendamento, 'USUARIO FINALIZOU ATENDIMENTO');
 
             // chamado via axios: o JS faz o redirecionamento
             return response()->json([
                 'message' => 'Consulta finalizada com sucesso!',
                 'redirect' => route('lista.prontuario'),
             ]);
-
-        }
-        catch (\Throwable $th) {
+        } catch (\Throwable $th) {
             return response()->json(['message' => $th->getMessage()], 500);
         }
     }
-
-
-
 }

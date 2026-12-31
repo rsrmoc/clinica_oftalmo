@@ -1135,6 +1135,10 @@ Route::domain(parse_url(config('app.url'), PHP_URL_HOST) ?? config('app.url'))->
         Route::get('/chat/nao-lidas', [\App\Http\Controllers\rpclinica\ChatController::class, 'naoLidas'])->name('chat.nao.lidas');
 
 
+
+        /* Prontuario Eletronico (LISTA) */
+        Route::post('lista-prontuario-json', 'Prontuario@json')->name('lista.prontuario.json');
+
         /* Prontuario Eletronico */
         Route::post('/prontuario-eletronico-savetext/{ID}/{BLOCO}', 'prontuario_eletronico\ProntuarioEletronico@saveText');
         Route::post('/prontuario-eletronico-excluir-formulario/{agendamento}/{tipo}', 'prontuario_eletronico\ProntuarioEletronico@excluirFormulario');

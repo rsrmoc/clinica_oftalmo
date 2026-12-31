@@ -1119,7 +1119,7 @@
                     {{-- <a href="javascript:void(0);" class="btn btn-default checkout__cancel"><i class="fa fa-print"></i>
                         Imprimir</a> --}}
                     <a href="javascript:void(0);" x-on:click="finalizarConsulta" class="btn btn-success"><i class="fa fa-check"></i> Finalizar</a>
-                    <a href="javascript:void(0);" x-on:click="abrirFinalizarDepois()" class="btn btn-default"><i class="fa fa-clock-o"></i> Finalizar depois</a>
+                    <a href="javascript:void(0);" x-on:click="sairFinalizarDepois()" class="btn btn-default"><i class="fa fa-clock-o"></i> Finalizar depois</a>
                     <a href="javascript:void(0);" class="checkout__close checkout__cancel"><i
                             class="icon fa fa-times"></i>Close</a>
                 </div>
@@ -1385,7 +1385,7 @@
         {{-- modal Trocar o tipo de consulta (troca de perfil no select da barra lateral) --}}
         {{-- modal Finalizar depois: sair do prontuário sem finalizar a consulta --}}
         <div class="modal fade" id="modal-finalizar-depois" tabindex="-1" role="dialog"
-            aria-labelledby="titulo-finalizar-depois" aria-hidden="true" style="display: none;">
+            aria-labelledby="titulo-finalizar-depois" style="display: none;">
             <div class="modal-dialog modal-finalizar-depois">
                 <div class="modal-content">
                     <div class="modal-header">
@@ -1417,7 +1417,7 @@
         </div>
 
         <div class="modal fade" id="modal-trocar-perfil" tabindex="-1" role="dialog" aria-labelledby="titulo-trocar-perfil"
-            aria-hidden="true" style="display: none;">
+            style="display: none;">
             <div class="modal-dialog modal-trocar-perfil">
                 <div class="modal-content">
                     <div class="modal-header">
@@ -1440,7 +1440,7 @@
 
         {{-- modal Imprimir Documentos --}}
         <div class="modal fade" id="modal-imprimir-documentos" tabindex="-1" role="dialog" aria-labelledby="myModalLabel"
-            aria-hidden="true" style="display: none;">
+            style="display: none;">
             <div class="modal-dialog modal-impressao-documentos">
                 <div class="modal-content">
                     <div class="modal-header">
@@ -1497,7 +1497,7 @@
         {{-- modal Historico --}}
         {{-- Histórico: conteúdo completo de um atendimento anterior (Registro de atendimento clínico em PDF) --}}
         <div class="modal fade modal-historico-atendimento" id="modal-historico-atendimento" tabindex="-1" role="dialog"
-            aria-labelledby="titulo-historico-atendimento" aria-hidden="true" style="display: none;">
+            aria-labelledby="titulo-historico-atendimento" style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
                     <div class="modal-header">
@@ -1541,7 +1541,7 @@
         </div>
 
         <div class="modal fade modal-historico" tabindex="-1" role="dialog" aria-labelledby="myLargeModalLabel"
-            aria-hidden="true" style="display: none;">
+            style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
                     <div class="modal-header">
@@ -1569,7 +1569,7 @@
         </div>
 
         {{-- ***Anotação cirúrgica*** Modal Criar/Editar modelo de anotação cirúrgica --}}
-        <div class="modal fade modal-template-anotacao-cirurgica" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-template-anotacao-cirurgica" tabindex="-1" role="dialog"
             style="display: none; z-index: 100000;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
@@ -1602,7 +1602,7 @@
         </div>
 
         {{-- ***Orientação ao paciente*** Modal Criar/Editar modelo de orientação --}}
-        <div class="modal fade modal-modelo-orientacao-paciente" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-modelo-orientacao-paciente" tabindex="-1" role="dialog"
             style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
@@ -1638,7 +1638,7 @@
         </div>
 
         {{-- ***Laudos*** Modal Criar/Editar modelo de laudo --}}
-        <div class="modal fade modal-modelo-laudo" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-modelo-laudo" tabindex="-1" role="dialog"
             style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
@@ -1673,7 +1673,7 @@
         </div>
 
         {{-- ***Prescrição medicamentosa*** Modal Carregar protocolos --}}
-        <div class="modal fade modal-carregar-protocolos-prescricao" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-carregar-protocolos-prescricao" tabindex="-1" role="dialog"
             style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
@@ -1773,7 +1773,7 @@
         </div>
 
         {{-- ***Prescrição medicamentosa*** Modal Salvar protocolo --}}
-        <div class="modal fade modal-salvar-protocolo-prescricao" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-salvar-protocolo-prescricao" tabindex="-1" role="dialog"
             style="display: none;">
             <div class="modal-dialog">
                 <div class="modal-content">
@@ -1817,7 +1817,7 @@
         </div>
 
         {{-- ***Solicitação de exames*** Modal Pacotes de exames (lista) --}}
-        <div class="modal fade modal-pacotes-exames" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-pacotes-exames" tabindex="-1" role="dialog"
             style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
@@ -1957,7 +1957,7 @@
         </div>
 
         {{-- ***Solicitação de tratamento*** Modal Criar/Editar modelo (Outras informações) --}}
-        <div class="modal fade modal-template-tratamento" tabindex="-1" role="dialog" aria-hidden="true"
+        <div class="modal fade modal-template-tratamento" tabindex="-1" role="dialog"
             style="display: none;">
             <div class="modal-dialog modal-lg">
                 <div class="modal-content">
@@ -2279,6 +2279,8 @@
 
 @section('scripts')
     <script>
+
+
         $(function() {
             $('.summernote-prontuario').each(function() {
                 var $editor = $(this);
@@ -2358,6 +2360,36 @@
                     .find('i').css('background-color', '#FFFFFF');
 
                 $editor.next('.note-editor').find('.note-editable').css('line-height', '1.2');
+
+                // O summernote 0.6 quebra ao aplicar lista (• / 1.) com o editor vazio ou só com <br>
+                // (estado deixado pelo .html('') usado para limpar os editores) ou sem cursor dentro dele.
+                // Antes do clique, garante um parágrafo vazio e o cursor dentro deste editor.
+                var $editavel = $editor.next('.note-editor').find('.note-editable');
+                $editor.next('.note-editor').on('mousedown',
+                    'button[data-event="insertUnorderedList"], button[data-event="insertOrderedList"]',
+                    function() {
+                        var editavel = $editavel[0];
+                        var vazio = Array.prototype.every.call(editavel.childNodes, function(no) {
+                            return no.nodeName === 'BR' || (no.nodeType === 3 && !no.textContent.trim());
+                        });
+                        if (vazio) {
+                            editavel.innerHTML = '<p><br></p>';
+                        }
+
+                        var selecao = window.getSelection();
+                        var dentro = selecao.rangeCount && editavel.contains(selecao.getRangeAt(0).startContainer);
+                        if (vazio || !dentro) {
+                            var range = document.createRange();
+                            if (vazio) {
+                                range.setStart(editavel.firstChild, 0);
+                            } else {
+                                range.selectNodeContents(editavel.lastChild || editavel);
+                            }
+                            range.collapse(!!vazio);
+                            selecao.removeAllRanges();
+                            selecao.addRange(range);
+                        }
+                    });
             });
         });
     </script>

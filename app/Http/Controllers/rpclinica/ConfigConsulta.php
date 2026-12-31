@@ -15,6 +15,7 @@ use App\Model\rpclinica\Profissional;
 use App\Model\rpclinica\ProfissionalEspecialidade;
 use App\Model\rpclinica\ProfissionalProcedimento;
 use App\Model\rpclinica\ProntuarioMenu;
+use App\Model\rpclinica\ProntuarioMenuItens;
 use App\Model\rpclinica\ProntuarioPerfil;
 use App\Model\rpclinica\ProntuarioPerfilItens;
 use App\Model\rpclinica\Usuario;
@@ -68,7 +69,7 @@ class ConfigConsulta extends Controller
             'cd_usuario' => Auth::user()->cd_usuario,
         ]);
         $this->manterUnicoPadrao($perfil);
-        $itens = $request->post('itens');
+        $itens = $this->comItensObrigatorios($request->post('itens'));
         foreach ($itens as $item) {
             
             ProntuarioPerfilItens::create([
@@ -126,7 +127,7 @@ class ConfigConsulta extends Controller
 
             // Os itens marcados substituem os anteriores
             ProntuarioPerfilItens::where('id_perfil', $perfil->cd_pronturario_perfil)->delete();
-            foreach ($request->input('itens', []) as $item) {
+            foreach ($this->comItensObrigatorios($request->input('itens', [])) as $item) {
                 ProntuarioPerfilItens::create([
                     'id_perfil' => $perfil->cd_pronturario_perfil,
                     'id_menu_item' => $item,
@@ -170,6 +171,16 @@ class ConfigConsulta extends Controller
             ->where('cd_pronturario_perfil', '<>', $perfil->cd_pronturario_perfil)
             ->where('sn_padrao', 'S')
             ->update(['sn_padrao' => 'N']);
+    }
+
+    /** Itens do menu com sn_obrigatorio = S entram sempre na consulta personalizada, mesmo que não venham no form */
+    private function comItensObrigatorios($itens)
+    {
+        $obrigatorios = ProntuarioMenuItens::where('sn_obrigatorio', 'S')->where('sn_ativo', 'S')
+            ->pluck('id')->map(function ($id) { return (int) $id; })->all();
+        $itens = array_map('intval', is_array($itens) ? $itens : []);
+
+        return array_values(array_unique(array_merge($itens, $obrigatorios)));
     }
 
     /** Cada usuário só vê (na listagem) e altera as próprias consultas personalizadas */

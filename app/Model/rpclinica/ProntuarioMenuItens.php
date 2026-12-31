@@ -11,11 +11,13 @@ class ProntuarioMenuItens extends Model
 
     protected $fillable = [
         'id',
-        'cd_menu', 
+        'cd_menu',
         'itens',
         'order_item',
         'title',
         'div_id',
+        'sn_obrigatorio',
+        'sn_ativo',
         'created_at',
         'updated_at'
     ];

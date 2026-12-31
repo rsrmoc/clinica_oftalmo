@@ -379,6 +379,13 @@ Alpine.data('appProntuario', (agendamento) => ({
         $('#modal-finalizar-depois').modal('show');
     },
 
+    // Botão "Finalizar depois" do painel: sai para a lista mantendo a situação atual, sem alterar nada no atendimento
+    sairFinalizarDepois() {
+        this.saidaLiberada = true;
+        document.querySelectorAll('.checkout--active').forEach((el) => el.classList.remove('checkout--active'));
+        window.location.href = '/rpclinica/lista-prontuario';
+    },
+
     // Grava a opção escolhida e sai: para o link clicado ou, pelo botão, para a lista de prontuários
     enviarFinalizarDepois(acao) {
         if (this.salvandoFinalizarDepois) return Promise.resolve();

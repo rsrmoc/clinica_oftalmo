@@ -2,6 +2,7 @@ import axios from 'axios';
 import moment from 'moment';
 
 Alpine.data('app', () => ({
+    prontuarioConfig: prontuarioConfig,
     PROF_LOGADO: profLogado,
     empresa: (typeof window !== 'undefined' && window.empresa) ? window.empresa : { sn_pre_exame: 'NAO' },
     dataInput: null,
@@ -95,7 +96,7 @@ Alpine.data('app', () => ({
 
         this.loading = true;
         let form = new FormData(document.querySelector('#form-horario'));
-        axios.post('/rpclinica/json/horarios-consultorio', form)
+        axios.post('/rpclinica/json/lista-prontuario-json', form)
             .then((res) => {
                 this.horarios = res.data.retorno;
             })
@@ -107,8 +108,10 @@ Alpine.data('app', () => ({
     },
 
     clickHorario(horario, idx) {
-        this.loading = true;
-        if (horario.permite_atender == 'N') {
+
+ 
+
+        if (horario.situacao.permite_atender == 'N') {
             Swal.fire({
                 title: 'Atenção',
                 text: "Conforme configuração do Sistema, Esse prontuario não será permitido abertura/Edição!",
@@ -121,7 +124,23 @@ Alpine.data('app', () => ({
             return false;
         }
 
-        if (horario.situacao.em_atend == 'S') {
+        if (!this.prontuarioConfig.botao_andamento || !this.prontuarioConfig.botao_atendido || !this.prontuarioConfig.botao_cancelar) {
+            Swal.fire({
+                title: 'Atenção',
+                html: "O sistema não esta parametrizado corretamente!<br>Verifique as configurações do prontuário.",
+                icon: 'warning',
+                showCancelButton: false,
+                confirmButtonColor: '#22BAA0',
+                confirmButtonText: 'Ok'
+            });
+            //this.loading = false;
+            return false;
+        }
+
+        this.loading = true;
+
+        //if (horario.situacao.em_atend == 'S') {
+        if(this.prontuarioConfig.botao_andamento == horario.situacao.cd_situacao) {
             if (this.PROF_LOGADO == horario.cd_profissional) {
                 //this.loadingModal = false;
                 //this.atendModal = horario.cd_agendamento;
@@ -132,14 +151,13 @@ Alpine.data('app', () => ({
                 toastr['error']('O Profissional logado não permissão para esse atendimento!');
             }
             this.loading = false;
-            return
+            return false;
         }
 
         this.modalData.horario = horario;
         if (horario.paciente?.vip == 'S') { this.viewVip = true; } else { this.viewVip = false; }
         $('#cadastro-consulta').modal('toggle');
-        this.loading = false;
-        console.log(this.modalData);
+        this.loading = false; 
 
     },
 

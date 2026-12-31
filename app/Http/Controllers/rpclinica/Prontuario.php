@@ -26,6 +26,7 @@ use App\Model\rpclinica\Paciente;
 use App\Model\rpclinica\Procedimento;
 use App\Model\rpclinica\Produto;
 use App\Model\rpclinica\Profissional;
+use App\Model\rpclinica\ProntuarioConfiguracao;
 use App\Model\rpclinica\TipoAtendimento;
 use App\Model\rpclinica\Usuario;
 use DateTime;
@@ -73,8 +74,60 @@ class Prontuario extends Controller {
         $situacao = AgendamentoSituacao::where('sn_ativo','S')->orderBy('nm_situacao')
         ->whereRaw(" ifnull(bloqueado,'')<>'S' and ifnull(livre,'')<>'S' and ifnull(cancelar,'')<>'S' ")
         ->get();
+        $prontuario_config = ProntuarioConfiguracao::first();
 
-        return view('rpclinica.consultorio.lista_prontuario', compact('agendas', 'profissionais', 'especialidades', 'procedimentos', 'convenios','request','empresa','tipoAtend','localAtend','situacao'));
+        return view('rpclinica.consultorio.lista_prontuario', compact('agendas', 'profissionais', 'especialidades', 'procedimentos', 'convenios','request','empresa','tipoAtend','localAtend','situacao','prontuario_config'));
+    }
+
+    public function json(Request $request) {
+
+        $request['not_situacao'] =array('bloqueado');
+        $getStatus=null;
+        $empresa = Empresa::find($request->user()->cd_empresa);
+
+        $retorno=Agendamento::Agendamentos($request);
+        if((($request->user()->sn_todos_agendamentos=='S') ? 'S' : 'N' ) == 'N'){
+            $retorno=$retorno->where("cd_profissional",$request->user()->cd_profissional);
+        }
+
+        if($request['status']=='A'){
+            $arrayStatus= AgendamentoSituacao::where('finalizado','N')->get();
+            foreach($arrayStatus as $val){
+                $getStatus[]=$val->cd_situacao;
+            }
+        }
+        if($request['status']=='F'){
+            $arrayStatus= AgendamentoSituacao::where('finalizado','S')->get();
+            foreach($arrayStatus as $val){
+                $getStatus[]=$val->cd_situacao;
+            }
+        }
+        $retorno=$retorno->join('agendamento_situacao','agendamento.situacao','agendamento_situacao.cd_situacao')
+        ->selectRaw("
+            agendamento.*,
+            date_format(dt_atendimento,'%d/%m/%Y %H:%i') data_atendimento,
+            date_format(dt_atendimento,'%d/%m/%y %H:%i') data_atend,
+            date_format(dt_finalizacao,'%d/%m/%Y %H:%i') data_finalizacao,
+            'S' permite_atender ");
+
+        if($getStatus){
+            $retorno=$retorno->whereIn("situacao",$getStatus);
+        }
+        if($request['ordenacao']=='presenca'){
+            $retorno=$retorno->orderByRaw("ifnull(date_format(dt_atendimento,'%H%i'),'9999'),date_format(data_horario,'%H%i')");
+
+        }
+        if($request['ordenacao']=='agenda'){
+            $retorno=$retorno->orderByRaw("hr_agenda");
+        }
+        $retorno=$retorno->get();
+        //dd($request->user()->sn_todos_agendamentos,$retorno->toSql());
+        $retorno->load('auto_refracao','formularios_imagens_ceratometria_comp','ceratometria','itens.exame',
+        'itens.historico','itens.historico.usuario','situacao_log.tab_situacao','situacao_log.tab_usuario','tab_situacao');
+        $retorno->each->append('url_prontuario');
+
+
+        return response()->json(['retorno' => $retorno->toArray(), 'request' => $request->toArray()]);
     }
 
     public function show(Request $request, Agendamento $agendamento)

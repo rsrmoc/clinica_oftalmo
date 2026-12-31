@@ -523,7 +523,7 @@
                                         </template>
 
                                         <template x-if="!modalData.horario.sn_finalizado">
-                                            <a x-bind:href="modalData.horario.url_prontuario"
+                                            <a x-bind:href="modalData.horrio.url_prontuarioa"
                                                 type="submit" class="btn btn-success">  <span aria-hidden="true" style="margin-right: 5px;" class="icon-control-play"></span> Iniciar Consulta</a>
                                         </template>
                                     </div>
@@ -612,6 +612,7 @@
     </style>
 
     <script>
+        const prontuarioConfig = @json($prontuario_config);
         const profLogado = @js(auth()->guard('rpclinica')->user()->cd_profissional);
         window.empresa = @js($empresa ?? null);
     </script>
