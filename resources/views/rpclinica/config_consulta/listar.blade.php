@@ -52,7 +52,7 @@
                                         <td>{{ $item->nm_perfil }}</td>
                                         <td>{{ $item->tipo =='C' ? 'Consulta' : ($item->tipo =='E' ? 'Exame' : ($item->tipo =='P' ? 'Pré-Consulta' : '')) }}</td>
                                         <td>{!! $item->sn_padrao =='S' ? '<span class="label label-success"><i style="margin-right: 4px;" class="fa fa-star-o"></i> Sim</span>' : '<span style="color: #6a7a6a;" class="label label-default"><i style="    margin-right: 1px;" class="fa fa-toggle-off"></i> Não</span>' !!}</td>
-                                        <td>{{ $item->cd_usuario }}</td>
+                                        <td>{{ $item->usuario->nm_usuario ?? $item->cd_usuario }}</td>
                                         <td class="text-center">
                                             <a href="{{ route('config-consulta.edit', $item->cd_pronturario_perfil) }}" class="text-success" title="Editar"><i class="fa fa-edit"></i></a>
                                             <button type="button" onclick="carregar_delete('{{ $item->cd_pronturario_perfil }}')" class="text-danger" style="border: 0; background: none; padding: 0 0 0 6px;" title="Excluir"><i class="fa fa-trash"></i></button>

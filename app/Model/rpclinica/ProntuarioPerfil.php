@@ -2,6 +2,7 @@
 
 namespace App\Model\rpclinica;
 
+ 
 use Illuminate\Database\Eloquent\Model;
 
 class ProntuarioPerfil extends Model
@@ -23,5 +24,8 @@ class ProntuarioPerfil extends Model
 
     public function itens() {
         return $this->hasMany(ProntuarioPerfilItens::class, 'id_perfil', 'cd_pronturario_perfil');
+    }
+    public function usuario() {
+        return $this->belongsTo(Usuario::class, 'cd_usuario', 'cd_usuario');
     }
 }

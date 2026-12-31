@@ -34,7 +34,7 @@ class ConfigConsulta extends Controller
     public function index(Request $request)
     {
         $query = ProntuarioPerfil::where('cd_usuario', Auth::user()->cd_usuario)
-        ->with('itens')->get();
+        ->with('itens','usuario')->get();
  
         return view('rpclinica.config_consulta.listar', compact('query','request'));
     }
