@@ -413,7 +413,7 @@
         </div>
 
         <div class="modal fade " id="modalHistoricoLog" tabindex="-1" role="dialog"
-            aria-labelledby="mySmallModalLabel" aria-hidden="true" style="display: none;">
+            aria-labelledby="mySmallModalLabel" style="display: none;">
             <div class="modal-dialog ">
                 <div class="modal-content">
                     <div class="modal-header" style="padding-left: 8px; padding-right: 8px; padding-top: 8px;">
@@ -458,7 +458,7 @@
         </div>
 
         <div class="modal fade " id="cadastro-consulta" tabindex="-1" role="dialog"
-            aria-labelledby="mySmallModalLabel" aria-hidden="true" style="display: none;">
+            aria-labelledby="mySmallModalLabel" style="display: none;">
             <div class="modal-dialog modal-sm">
                 <div class="modal-content">
                     <div class="modal-header">
@@ -523,7 +523,7 @@
                                         </template>
 
                                         <template x-if="!modalData.horario.sn_finalizado">
-                                            <a x-bind:href="modalData.horrio.url_prontuarioa"
+                                            <a x-bind:href="modalData.horario.url_prontuario"
                                                 type="submit" class="btn btn-success">  <span aria-hidden="true" style="margin-right: 5px;" class="icon-control-play"></span> Iniciar Consulta</a>
                                         </template>
                                     </div>

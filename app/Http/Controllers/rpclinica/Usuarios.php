@@ -200,9 +200,14 @@ class Usuarios extends Controller
         if(trim($senha)){
             $DadosEmail['password'] = Hash::make($senha);
             $DadosEmail['primeiro_acesso'] = null;
-            $DadosEmail['resetar_senha'] ='S';
-
+            $DadosEmail['resetar_senha'] ='S'; 
         }
+        if(empty($request['senha'])){
+             unset($DadosEmail['password']);
+             unset($DadosEmail['resetar_senha']);
+             unset($DadosEmail['primeiro_acesso']);
+        }
+
         $DadosEmail['cd_perfil_app'] = $request['perfil_app'] ?? null;
 
         $retorno = $usuario->update($DadosEmail);
@@ -282,6 +287,12 @@ class Usuarios extends Controller
                 $DadosEmail['password'] = Hash::make($senha);
             }
 
+            
+            if(empty($request['senha'])){
+                unset($DadosEmail['password']);
+                unset($DadosEmail['resetar_senha']);
+                unset($DadosEmail['primeiro_acesso']);
+            }
 
             $retorno = $usuario->update($DadosEmail);
 
